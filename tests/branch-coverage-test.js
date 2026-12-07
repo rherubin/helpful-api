@@ -717,6 +717,67 @@ class BranchCoverageTestRunner {
     return { execute, getConnection: async () => conn };
   }
 
+  // stripe 23 upgrade (split from #44): verify webhook signatures with the real
+  // SDK (not the mock) and accept the basil+ payload shapes for period end and
+  // invoice -> subscription links.
+  async testStripeSdkCompat() {
+    this.log('Stripe SDK compatibility', 'section');
+    const Stripe = require('stripe');
+    this.assert(/\.endive$/.test(Stripe.API_VERSION), 'stripe SDK pins an endive API version', Stripe.API_VERSION);
+
+    const realStripe = new Stripe('sk_test_signature_only_no_network');
+    const { service } = this.makeBillingHarness({ id: 'u1', email: 'e', stripe_customer_id: 'cus_1' });
+    service.stripe = { ...service.stripe, webhooks: realStripe.webhooks };
+    const secret = 'whsec_compat_test_secret';
+    const payload = JSON.stringify({ id: 'evt_compat', object: 'event', type: 'invoice.paid', data: { object: {} } });
+    const saved = { TEST_MOCK_STRIPE: process.env.TEST_MOCK_STRIPE, STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY };
+    try {
+      delete process.env.TEST_MOCK_STRIPE;
+      process.env.STRIPE_SECRET_KEY = 'sk_test_signature_only_no_network';
+      service.webhookSecret = secret;
+
+      const header = realStripe.webhooks.generateTestHeaderString({ payload, secret });
+      const event = service.constructEvent(Buffer.from(payload), header);
+      this.assert(event && event.id === 'evt_compat' && event.type === 'invoice.paid', 'real SDK verifies a valid signed raw-body webhook');
+
+      const expectReject = (name, body, sig) => {
+        try { service.constructEvent(body, sig); this.assert(false, name); }
+        catch (e) { this.assert(e.status === 400 && /signature verification failed/.test(e.message), name, e.message); }
+      };
+      expectReject('real SDK rejects a tampered payload', Buffer.from(payload.replace('evt_compat', 'evt_forged')), header);
+      expectReject(
+        'real SDK rejects a signature from another secret',
+        Buffer.from(payload),
+        realStripe.webhooks.generateTestHeaderString({ payload, secret: 'whsec_someone_else' })
+      );
+      expectReject(
+        'real SDK still enforces the default 300s timestamp tolerance',
+        Buffer.from(payload),
+        realStripe.webhooks.generateTestHeaderString({ payload, secret, timestamp: Math.floor(Date.now() / 1000) - 600 })
+      );
+    } finally {
+      if (saved.TEST_MOCK_STRIPE === undefined) delete process.env.TEST_MOCK_STRIPE; else process.env.TEST_MOCK_STRIPE = saved.TEST_MOCK_STRIPE;
+      if (saved.STRIPE_SECRET_KEY === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved.STRIPE_SECRET_KEY;
+    }
+
+    const { service: shapeSvc } = this.makeBillingHarness({ id: 'u1', email: 'e', stripe_customer_id: 'cus_1' });
+    const viaParent = await shapeSvc.handleInvoicePaid({ parent: { subscription_details: { subscription: 'sub_parent' } } });
+    this.assert(viaParent && viaParent.stripe_subscription_id === 'sub_parent', 'invoice.paid reads subscription from invoice.parent (basil+)');
+    const viaParentObj = await shapeSvc.handleInvoicePaymentFailed({ parent: { subscription_details: { subscription: { id: 'sub_parent_obj' } } } });
+    this.assert(viaParentObj && viaParentObj.stripe_subscription_id === 'sub_parent_obj', 'invoice.payment_failed reads expanded subscription from invoice.parent');
+    this.assert(await shapeSvc.handleInvoicePaid({ parent: { subscription_details: null } }) === null, 'invoice with no subscription link is ignored');
+
+    const itemPeriod = shapeSvc.extractSubscriptionFields({
+      id: 'sub_items', status: 'active',
+      items: { data: [{ price: { id: 'price_mock_yearly' }, current_period_end: 333 }] }
+    });
+    this.assert(itemPeriod.current_period_end === 333, 'current_period_end falls back to the first subscription item (basil+)', String(itemPeriod.current_period_end));
+    const legacyPeriod = shapeSvc.extractSubscriptionFields({ id: 'sub_legacy', status: 'active', current_period_end: 222, items: { data: [{ current_period_end: 999 }] } });
+    this.assert(legacyPeriod.current_period_end === 222, 'top-level current_period_end is still used when present');
+    const noPeriod = shapeSvc.extractSubscriptionFields({ id: 'sub_none', status: 'active' });
+    this.assert(noPeriod.current_period_end === null, 'missing current_period_end stays null');
+  }
+
   async testSubscriptionModels() {
     this.log('Android / iOS / Stripe subscription model branches', 'section');
     const Android = AndroidSubscription;
@@ -1219,6 +1280,7 @@ class BranchCoverageTestRunner {
       await this.testPairingRoutes();
       await this.testAuthRouteBranches();
       await this.testStripeBillingService();
+      await this.testStripeSdkCompat();
       await this.testSubscriptionModels();
       await this.testPairingService();
       await this.testAuthService();
