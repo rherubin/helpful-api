@@ -25,7 +25,7 @@
  * Skip OpenAI wait:   TEST_MOCK_OPENAI=true node tests/program-org-context-test.js
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { generateTestEmail } = require('./test-helpers');
 

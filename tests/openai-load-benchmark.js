@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const PromptService = require('../services/HopefulPromptService');
 
 const CONCURRENCY_LEVELS = [1, 2, 4];
