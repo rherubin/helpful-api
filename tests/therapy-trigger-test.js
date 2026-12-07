@@ -13,7 +13,7 @@
  * - TEST_MOCK_OPENAI: When 'true', skips waiting for OpenAI-generated content
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { generateTestEmail, sleep, pollForProgramSteps } = require('./test-helpers');
 

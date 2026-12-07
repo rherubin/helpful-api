@@ -633,7 +633,7 @@ module.exports = OpenAITestRunner;
 
 // Run tests if called directly
 if (require.main === module) {
-  require('dotenv').config();
+  require('dotenv').config({ quiet: true });
   
   const testRunner = new OpenAITestRunner();
   testRunner.runFullTestSuite()
