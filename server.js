@@ -339,6 +339,14 @@ app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), (req
 });
 
 app.use(express.json());
+// Express 5 leaves req.body undefined when no parser ran (no body, or a
+// non-JSON Content-Type); Express 4 always set {}. Many handlers destructure
+// req.body directly, so keep the Express 4 contract: a missing body must give
+// the handler's own 400, not a TypeError and a 500.
+app.use((req, res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 app.use(apiLimiter); // Apply rate limiting to all API endpoints
 
 // Database setup
@@ -612,7 +620,11 @@ console.log(`- PORT: ${PORT} (from env: ${process.env.PORT})`);
 console.log(`- HOST: ${HOST} (from env: ${process.env.HOST})`);
 
 // Start server
-const server = app.listen(PORT, HOST, () => {
+// Express 5 passes listen errors (e.g. EADDRINUSE) to this callback as well
+// as emitting 'error', so only log success when there is no error. The
+// server.on('error') handler below still exits the process.
+const server = app.listen(PORT, HOST, (error) => {
+  if (error) return;
   console.log(`✅ Server successfully started and listening on ${HOST}:${PORT}`);
   console.log(`✅ Health check available at: http://${HOST}:${PORT}/health`);
 
