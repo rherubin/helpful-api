@@ -1,4 +1,6 @@
 const http = require('http');
+const path = require('path');
+const { spawn } = require('child_process');
 const express = require('express');
 const axios = require('axios');
 const { generateTestEmail } = require('./test-helpers');
@@ -643,6 +645,85 @@ class RemainingGapsTestRunner {
     );
   }
 
+  // Express 5 / express-rate-limit 8 upgrade guards (PR split from #44).
+  async testExpress5Compat() {
+    this.log('Express 5 compatibility', 'section');
+
+    // Express 5 leaves req.body undefined when no parser ran; server.js
+    // restores the Express 4 {} default so handlers return their own 400.
+    const noBodyLogin = await this.request('POST', '/api/login');
+    this.assert(noBodyLogin.status === 400, 'POST /api/login with no body returns 400 (not 500)', `status=${noBodyLogin.status}`);
+
+    const textLogin = await this.request('POST', '/api/login', {
+      body: 'email=a@b.c&password=x',
+      headers: { 'Content-Type': 'text/plain' }
+    });
+    this.assert(textLogin.status === 400, 'POST /api/login with a text/plain body returns 400', `status=${textLogin.status}`);
+
+    const noBodyRefresh = await this.request('POST', '/api/refresh');
+    this.assert(noBodyRefresh.status === 400, 'POST /api/refresh with no body returns 400', `status=${noBodyRefresh.status}`);
+
+    const badJson = await this.request('POST', '/api/login', {
+      body: '{"email":',
+      headers: { 'Content-Type': 'application/json' }
+    });
+    this.assert(badJson.status === 400, 'Malformed JSON body still returns 400', `status=${badJson.status}`);
+
+    // Default rate limiter still sends draft-6 RateLimit-* headers (standardHeaders: true).
+    const user = await this.createUser('express5compat');
+    const listed = await this.request('GET', '/api/prompt-sessions', { token: user.token });
+    this.assert(listed.status === 200, 'GET /api/prompt-sessions returns 200', `status=${listed.status}`);
+    this.assert(
+      listed.headers['ratelimit-limit'] !== undefined && listed.headers['x-ratelimit-limit'] === undefined,
+      'API responses carry RateLimit-* (not X-RateLimit-*) headers',
+      `ratelimit-limit=${listed.headers['ratelimit-limit']}`
+    );
+
+    // Express 5's default "simple" query parser does not build nested objects,
+    // so pairing_id[x]=1 is not read as pairing_id and the unfiltered list is returned.
+    const nested = await this.request('GET', '/api/prompt-sessions?pairing_id[x]=1', { token: user.token });
+    this.assert(nested.status === 200, 'Bracketed query key is not parsed into a nested pairing_id object', `status=${nested.status}`);
+
+    const unknown = await this.request('GET', '/api/express5-no-such-route');
+    this.assert(unknown.status === 404, 'Unknown API route returns 404', `status=${unknown.status}`);
+
+    // Express 5 hands listen errors to the app.listen callback too. A second
+    // server on the live server's port must exit 1 without claiming it started.
+    const url = new URL(this.baseURL);
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+    const result = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+        env: {
+          ...process.env,
+          PORT: port,
+          HOST: process.env.HOST || url.hostname,
+          GOOGLE_PLAY_REFRESH_INTERVAL_HOURS: '0',
+          STRIPE_RECONCILE_INTERVAL_HOURS: '0',
+          ORPHANED_CLEANUP_INTERVAL_HOURS: '0',
+          PUSH_TOKEN_CLEANUP_INTERVAL_HOURS: '0'
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      let output = '';
+      child.stdout.on('data', (d) => { output += d; });
+      child.stderr.on('data', (d) => { output += d; });
+      const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20000);
+      child.on('exit', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, output });
+      });
+    });
+    this.assert(
+      result.code === 1 && /EADDRINUSE/.test(result.output),
+      'Second server on a busy port exits 1 with EADDRINUSE',
+      `code=${result.code} signal=${result.signal}`
+    );
+    this.assert(
+      !/Server successfully started/.test(result.output),
+      'Busy-port start does not log "Server successfully started"'
+    );
+  }
+
   async runAllTests() {
     this.log('Remaining coverage gaps', 'section');
     this.testResults = { passed: 0, failed: 0, total: 0 };
@@ -653,6 +734,7 @@ class RemainingGapsTestRunner {
       await this.testOrgCodeCrud();
       await this.testProgramEdges();
       await this.testInvoicePaymentFailedHttp();
+      await this.testExpress5Compat();
     } catch (error) {
       this.assert(false, 'Remaining gaps suite crashed', error.stack || error.message);
     }
