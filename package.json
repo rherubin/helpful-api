@@ -60,7 +60,7 @@
     "jsonwebtoken": "^9.0.2",
     "mysql2": "^3.24.6",
     "openai": "^4.20.1",
-    "stripe": "^22.3.2",
+    "stripe": "^23.2.0",
     "uuid": "^9.0.1"
   },
   "devDependencies": {
