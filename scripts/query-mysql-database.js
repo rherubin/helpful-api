@@ -7,7 +7,7 @@
  * Run with: node query-mysql-database.js
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const { getPool } = require('./config/database');
 
 async function queryDatabase() {

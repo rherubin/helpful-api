@@ -19,7 +19,7 @@
  *   MYSQL_URL='mysql://…' node scripts/purge-prompt-sessions.js --confirm
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const { getPool } = require('../config/database');
 
 function targetLabel() {

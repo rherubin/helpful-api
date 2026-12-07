@@ -40,7 +40,11 @@
  * firebase-admin is never required during the unit suite.
  */
 
-let firebaseAdmin = null; // Lazy-required only when we actually init real FCM
+// Lazy-required only when we actually init real FCM. firebase-admin v14
+// removed the legacy namespaced API (admin.apps, admin.credential,
+// admin.messaging()), so use the modular entry points.
+let firebaseAppModule = null;
+let firebaseMessagingModule = null;
 
 // FCM error codes that indicate a token is permanently dead and should be
 // purged from device_tokens. Other failures (auth, quota, transient, and
@@ -121,9 +125,10 @@ class PushNotificationService {
   }
 
   _initFirebase() {
-    if (!firebaseAdmin) {
+    if (!firebaseAppModule || !firebaseMessagingModule) {
       try {
-        firebaseAdmin = require('firebase-admin');
+        firebaseAppModule = require('firebase-admin/app');
+        firebaseMessagingModule = require('firebase-admin/messaging');
       } catch (err) {
         throw new Error('firebase-admin package is not installed. Run: npm install firebase-admin');
       }
@@ -135,13 +140,12 @@ class PushNotificationService {
     }
 
     // Reuse default app if it already exists (tests, hot reload, repeat init).
-    if (firebaseAdmin.apps.length === 0) {
-      firebaseAdmin.initializeApp({
-        credential: firebaseAdmin.credential.cert(credentials)
-      });
-    }
+    const { initializeApp, getApps, getApp, cert } = firebaseAppModule;
+    const app = getApps().length === 0
+      ? initializeApp({ credential: cert(credentials) })
+      : getApp();
 
-    this._messaging = firebaseAdmin.messaging();
+    this._messaging = firebaseMessagingModule.getMessaging(app);
     this._configured = true;
     this.logger.log('✅ PushNotificationService initialized with Firebase Admin SDK (FCM)');
   }
