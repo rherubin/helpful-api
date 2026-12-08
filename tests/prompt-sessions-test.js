@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { getPool } = require('../config/database');
 const PromptSessionModel = require('../models/PromptSession');

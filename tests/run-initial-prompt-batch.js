@@ -15,7 +15,7 @@
  *   WHERE id IN ('<id1>','<id2>',...);
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { generateTestEmail } = require('./test-helpers');
 

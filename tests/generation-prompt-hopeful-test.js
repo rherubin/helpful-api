@@ -56,7 +56,7 @@
  *                  is non-mock JSON with a 7-day program.
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { getPool } = require('../config/database');
 

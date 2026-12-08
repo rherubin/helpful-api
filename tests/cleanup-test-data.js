@@ -6,7 +6,7 @@
  * Run with: node tests/cleanup-test-data.js
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const { getPool } = require('../config/database');
 
 async function cleanupTestData() {

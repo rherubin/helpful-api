@@ -13,6 +13,25 @@ class StripeBillingError extends Error {
 const VALID_PLANS = ['monthly', 'yearly'];
 const PREMIUM_STATUSES = new Set(['trialing', 'active']);
 
+// Since Stripe API version 2025-03-31.basil, Subscription.current_period_end
+// lives on each subscription item and Invoice.subscription moved to
+// Invoice.parent.subscription_details.subscription. The SDK pins a newer API
+// version, and webhook payloads follow the endpoint's API version, so read
+// both the current and the legacy locations.
+function subscriptionPeriodEnd(stripeSubscription) {
+  return stripeSubscription?.current_period_end
+    || stripeSubscription?.items?.data?.[0]?.current_period_end
+    || null;
+}
+
+function invoiceSubscriptionId(invoice) {
+  const ref = invoice?.subscription
+    || invoice?.parent?.subscription_details?.subscription
+    || null;
+  if (!ref) return null;
+  return typeof ref === 'string' ? ref : ref.id || null;
+}
+
 function createMockStripe() {
   const customers = new Map();
   const sessionsById = new Map();
@@ -726,7 +745,7 @@ class StripeBillingService {
           plan: normalizedPlan,
           status: subscription.status || 'trialing',
           trial_end: subscription.trial_end || null,
-          current_period_end: subscription.current_period_end || null,
+          current_period_end: subscriptionPeriodEnd(subscription),
           cancel_at_period_end: !!subscription.cancel_at_period_end
         });
       } catch (persistErr) {
@@ -835,7 +854,7 @@ class StripeBillingService {
       plan,
       status: stripeSubscription.status,
       trial_end: stripeSubscription.trial_end || null,
-      current_period_end: stripeSubscription.current_period_end || null,
+      current_period_end: subscriptionPeriodEnd(stripeSubscription),
       cancel_at_period_end: !!stripeSubscription.cancel_at_period_end
     };
   }
@@ -1000,9 +1019,7 @@ class StripeBillingService {
   }
 
   async handleInvoicePaymentFailed(invoice) {
-    const subscriptionId = typeof invoice.subscription === 'string'
-      ? invoice.subscription
-      : invoice.subscription?.id;
+    const subscriptionId = invoiceSubscriptionId(invoice);
     if (!subscriptionId) return null;
 
     const stripeSubscription = await this.stripe.subscriptions.retrieve(subscriptionId);
@@ -1010,9 +1027,7 @@ class StripeBillingService {
   }
 
   async handleInvoicePaid(invoice) {
-    const subscriptionId = typeof invoice.subscription === 'string'
-      ? invoice.subscription
-      : invoice.subscription?.id;
+    const subscriptionId = invoiceSubscriptionId(invoice);
     if (!subscriptionId) return null;
 
     const stripeSubscription = await this.stripe.subscriptions.retrieve(subscriptionId);

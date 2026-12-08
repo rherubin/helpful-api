@@ -15,7 +15,7 @@
  *   node tests/prompt-session-generate-demo.js   # in another
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 
 const API_URL = process.env.TEST_BASE_URL || 'http://127.0.0.1:9000';

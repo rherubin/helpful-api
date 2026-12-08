@@ -41,7 +41,7 @@
  *   --keep-data    Don't delete test data after the run (useful for manual DB inspection)
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { getPool } = require('../config/database');
 
