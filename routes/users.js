@@ -278,6 +278,14 @@ function createUserRoutes(
 
       const { email, password, user_name, partner_name, children, org_code, org_name, org_city, org_state } = req.body;
 
+      // Text profile fields must be strings (or null to clear). Arrays, objects,
+      // numbers and booleans were previously coerced and stored as text.
+      for (const [field, value] of Object.entries({ user_name, partner_name, org_name, org_city, org_state })) {
+        if (value !== undefined && value !== null && typeof value !== 'string') {
+          return res.status(400).json({ error: `${field} must be a string` });
+        }
+      }
+
       // Validate email format if provided
       if (email) {
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

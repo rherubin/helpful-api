@@ -373,7 +373,9 @@ function createProgramStepRoutes(programStepModel, messageModel, programModel, p
       const { content } = req.body;
       const userId = req.user.id;
 
-      if (!content || content.trim() === '') {
+      // Non-string content (number, object, array, boolean) has no .trim() and
+      // previously threw, returning 500. Reject it with the same 400 as empty content.
+      if (typeof content !== 'string' || content.trim() === '') {
         return res.status(400).json({ error: 'Message content is required' });
       }
 
@@ -487,7 +489,9 @@ function createProgramStepRoutes(programStepModel, messageModel, programModel, p
       const { content } = req.body;
       const userId = req.user.id;
 
-      if (!content || content.trim() === '') {
+      // Non-string content (number, object, array, boolean) has no .trim() and
+      // previously threw, returning 500. Reject it with the same 400 as empty content.
+      if (typeof content !== 'string' || content.trim() === '') {
         return res.status(400).json({ error: 'Message content is required' });
       }
 
