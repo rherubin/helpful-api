@@ -2,7 +2,7 @@
  * Upsert production-like org_codes rows into the local MySQL DB (same as the API).
  * Run: node scripts/seed-local-org-codes.js
  */
-require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '..', '.env'), quiet: true });
 
 const { getPool, closePool } = require('../config/database');
 const OrgCode = require('../models/OrgCode');

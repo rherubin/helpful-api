@@ -505,6 +505,68 @@ class PushNotificationServiceTestRunner {
   }
 
   // ───────────────────────────────────────────────────────────────────
+  // Real firebase-admin initialization (no network). firebase-admin v14
+  // removed the namespaced API, so this exercises the modular init path
+  // with a throwaway service account generated for this test.
+  // ───────────────────────────────────────────────────────────────────
+  async runRealFirebaseInitTests() {
+    this.log('Real firebase-admin initialization (modular API)', 'section');
+    const crypto = require('crypto');
+    const { getApps, deleteApp } = require('firebase-admin/app');
+    const { privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' }
+    });
+    const fakeAccount = {
+      type: 'service_account',
+      project_id: 'helpful-push-init-test',
+      private_key_id: 'test-key-id',
+      private_key: privateKey,
+      client_email: 'push-init-test@helpful-push-init-test.iam.gserviceaccount.com',
+      client_id: '1',
+      token_uri: 'https://oauth2.googleapis.com/token'
+    };
+
+    const previousMockEnv = process.env.TEST_MOCK_PUSH;
+    const previousJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const previousPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
+    const appsBefore = getApps().length;
+    delete process.env.TEST_MOCK_PUSH;
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify(fakeAccount);
+    try {
+      const first = new PushNotificationService({
+        deviceTokenModel: buildFakeDeviceTokenModel(),
+        logger: buildSilentLogger()
+      });
+      this.assert(first.isConfigured() === true, 'Real firebase-admin init succeeds with a service account');
+      this.assert(first.isMockMode() === false, 'Real firebase-admin init is not mock mode');
+      this.assert(
+        typeof first._messaging?.sendEachForMulticast === 'function',
+        'Messaging client from getMessaging() exposes sendEachForMulticast'
+      );
+
+      const second = new PushNotificationService({
+        deviceTokenModel: buildFakeDeviceTokenModel(),
+        logger: buildSilentLogger()
+      });
+      this.assert(
+        second.isConfigured() === true && getApps().length === appsBefore + 1,
+        'Second init reuses the default Firebase app instead of creating another'
+      );
+    } finally {
+      for (const app of getApps().slice(appsBefore)) {
+        await deleteApp(app);
+      }
+      if (previousMockEnv !== undefined) process.env.TEST_MOCK_PUSH = previousMockEnv;
+      if (previousJson !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_JSON = previousJson;
+      else delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      if (previousPath !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_PATH = previousPath;
+    }
+  }
+
+  // ───────────────────────────────────────────────────────────────────
   // Run all
   // ───────────────────────────────────────────────────────────────────
   async run() {
@@ -521,6 +583,7 @@ class PushNotificationServiceTestRunner {
     await this.runSendToUsersTests();
     await this.runPayloadBuilderTests();
     await this.runNotConfiguredTests();
+    await this.runRealFirebaseInitTests();
 
     this.printSummary();
     return this.testResults.failed === 0;

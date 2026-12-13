@@ -23,7 +23,7 @@
  *     WHERE org_code LIKE 'TESTORG%';
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { generateTestEmail } = require('./test-helpers');
 

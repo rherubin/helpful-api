@@ -213,6 +213,39 @@ class RuntimeEnvTestRunner {
       );
     }
 
+    // dotenv 18 / uuid 14 upgrade guards (split from #44). dotenv >= 17 logs an
+    // "injected env" line unless quiet: true; uuid >= 12 is ESM-only and is
+    // loaded through Node's require(esm) support.
+    {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const { spawnSync } = require('child_process');
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'helpful-dotenv-'));
+      const envFile = path.join(tmpDir, '.env');
+      fs.writeFileSync(envFile, 'HELPFUL_DOTENV_PROBE=loaded\n');
+      const script = [
+        "const r1 = require('dotenv').config({ path: process.argv[1], quiet: true });",
+        "const r2 = require('dotenv').config({ path: process.argv[1] + '.missing', quiet: true });",
+        "process.stdout.write(JSON.stringify({ probe: process.env.HELPFUL_DOTENV_PROBE, missing: r2.error && r2.error.code, ok: !r1.error }));"
+      ].join('\n');
+      const child = spawnSync(process.execPath, ['-e', script, envFile], {
+        cwd: path.join(__dirname, '..'),
+        env: { PATH: process.env.PATH },
+        encoding: 'utf8'
+      });
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      let parsed = {};
+      try { parsed = JSON.parse(child.stdout); } catch (_) { /* asserted below */ }
+      this.assert(child.status === 0 && parsed.ok && parsed.probe === 'loaded', 'dotenv config({ quiet: true }) loads .env values', child.stderr);
+      this.assert(parsed.missing === 'ENOENT', 'dotenv reports a missing .env file without throwing');
+      this.assert(child.stderr === '', 'dotenv with quiet: true writes nothing to stderr', JSON.stringify(child.stderr));
+
+      const { v4: uuidv4, validate, version } = require('uuid');
+      const id = uuidv4();
+      this.assert(validate(id) && version(id) === 4, 'uuid v4 still loads via CommonJS require', id);
+    }
+
     const success = this.testResults.failed === 0;
     this.log(
       `Runtime env tests: ${this.testResults.passed}/${this.testResults.total} passed`,

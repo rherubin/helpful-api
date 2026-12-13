@@ -11,7 +11,7 @@
  *   --keep-data    Don't delete test data after the run (useful for manual DB verification)
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { getPool } = require('../config/database');
 const PromptService = require('../services/HopefulPromptService');

@@ -14,7 +14,7 @@
  * - TEST_MOCK_OPENAI: When 'true', skips waiting for OpenAI-generated steps
  */
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const axios = require('axios');
 const { sleep, pollForProgramSteps } = require('./test-helpers');
 
