@@ -668,6 +668,34 @@ class RemainingGapsTestRunner {
       headers: { 'Content-Type': 'application/json' }
     });
     this.assert(badJson.status === 400, 'Malformed JSON body still returns 400', `status=${badJson.status}`);
+    // Body-parser errors must come back as JSON, never Express's HTML error
+    // page (which includes the stack trace and server paths outside production).
+    const badJsonText = typeof badJson.data === 'string' ? badJson.data : JSON.stringify(badJson.data);
+    this.assert(
+      /application\/json/.test(String(badJson.headers['content-type'] || '')),
+      'Malformed JSON body returns a JSON error response',
+      `content-type=${badJson.headers['content-type']}`
+    );
+    this.assert(
+      badJson.data?.error === 'Request body is not valid JSON',
+      'Malformed JSON body error message is generic',
+      `body=${badJsonText.slice(0, 120)}`
+    );
+    this.assert(
+      !/SyntaxError|node_modules|\bat\s+\S+\s+\(/.test(badJsonText),
+      'Malformed JSON body response does not leak a stack trace',
+      `body=${badJsonText.slice(0, 120)}`
+    );
+
+    const tooLarge = await this.request('POST', '/api/login', {
+      body: JSON.stringify({ email: 'a@example.com', password: 'x'.repeat(150 * 1024) }),
+      headers: { 'Content-Type': 'application/json' }
+    });
+    this.assert(
+      tooLarge.status === 413 && tooLarge.data?.error === 'Request body is too large',
+      'Oversized JSON body returns 413 with a JSON error',
+      `status=${tooLarge.status}`
+    );
 
     // Default rate limiter still sends draft-6 RateLimit-* headers (standardHeaders: true).
     const user = await this.createUser('express5compat');
