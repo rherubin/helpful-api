@@ -346,8 +346,11 @@ app.use(express.json());
 // body-parser client error is passed on unchanged.
 app.use((err, req, res, next) => {
   const status = err && (err.status || err.statusCode);
-  const isBodyParserError = err && typeof err.type === 'string'
-    && Number.isInteger(status) && status >= 400 && status < 500;
+  // body-parser tags most of its client errors with a string `type`, but a
+  // corrupt or truncated compressed body (Content-Encoding: gzip/deflate/br)
+  // surfaces as a 400 with no `type`. Only body parsers run before this
+  // handler, so a 4xx here can only come from them.
+  const isBodyParserError = err && Number.isInteger(status) && status >= 400 && status < 500;
   if (!isBodyParserError || res.headersSent) return next(err);
   const message = err.type === 'entity.parse.failed'
     ? 'Request body is not valid JSON'

@@ -697,6 +697,22 @@ class RemainingGapsTestRunner {
       `status=${tooLarge.status}`
     );
 
+    // Corrupt compressed bodies are body-parser 400s without a `type`; they
+    // must also be JSON, not the HTML error page with a stack trace.
+    const badGzip = await this.request('POST', '/api/login', {
+      body: 'notgzip',
+      headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }
+    });
+    const badGzipText = typeof badGzip.data === 'string' ? badGzip.data : JSON.stringify(badGzip.data);
+    this.assert(
+      badGzip.status === 400
+        && /application\/json/.test(String(badGzip.headers['content-type'] || ''))
+        && badGzip.data?.error === 'Invalid request body'
+        && !/incorrect header check|node_modules|\bat\s+\S+\s+\(/.test(badGzipText),
+      'Corrupt gzip request body returns 400 with a JSON error and no stack trace',
+      `status=${badGzip.status} content-type=${badGzip.headers['content-type']} body=${badGzipText.slice(0, 120)}`
+    );
+
     // Default rate limiter still sends draft-6 RateLimit-* headers (standardHeaders: true).
     const user = await this.createUser('express5compat');
     const listed = await this.request('GET', '/api/prompt-sessions', { token: user.token });
