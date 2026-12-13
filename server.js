@@ -339,6 +339,24 @@ app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), (req
 });
 
 app.use(express.json());
+// Body-parser errors (malformed JSON, oversized or unsupported bodies) would
+// otherwise reach Express's default handler, which answers with an HTML page
+// and, outside NODE_ENV=production, the full stack trace with server paths.
+// Answer JSON clients with a short JSON error instead. Anything that is not a
+// body-parser client error is passed on unchanged.
+app.use((err, req, res, next) => {
+  const status = err && (err.status || err.statusCode);
+  // body-parser tags most of its client errors with a string `type`, but a
+  // corrupt or truncated compressed body (Content-Encoding: gzip/deflate/br)
+  // surfaces as a 400 with no `type`. Only body parsers run before this
+  // handler, so a 4xx here can only come from them.
+  const isBodyParserError = err && Number.isInteger(status) && status >= 400 && status < 500;
+  if (!isBodyParserError || res.headersSent) return next(err);
+  const message = err.type === 'entity.parse.failed'
+    ? 'Request body is not valid JSON'
+    : (err.type === 'entity.too.large' ? 'Request body is too large' : 'Invalid request body');
+  return res.status(status).json({ error: message });
+});
 // Express 5 leaves req.body undefined when no parser ran (no body, or a
 // non-JSON Content-Type); Express 4 always set {}. Many handlers destructure
 // req.body directly, so keep the Express 4 contract: a missing body must give
