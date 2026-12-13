@@ -603,6 +603,29 @@ class BranchCoverageTestRunner {
     }).service.finalizeSubscription('u1', { plan: 'yearly', setup_intent_id: 'seti_1' });
     this.assert(finalized.subscription_id === 'sub_ok' && finalized.plan === 'yearly', 'finalize success with object PM/customer');
 
+    // Stripe API 2025-03-31.basil+ removed Invoice.payment_intent, so the live
+    // API rejects expand: ['latest_invoice.payment_intent'] on subscriptions.create.
+    // Emulate that validation: /subscribe must not request a removed field.
+    let createParams = null;
+    const removedInvoiceExpand = /(^|\.)latest_invoice\.payment_intent(\.|$)/;
+    const finalizedNoExpand = await this.makeBillingHarness({ ...user, id: 'u1', stripe_customer_id: 'cus_1' }, {
+      stripeOverrides: {
+        setupIntents: { retrieve: async () => ({ id: 'seti', customer: 'cus_1', status: 'succeeded', payment_method: 'pm_1' }) },
+        subscriptions: {
+          list: async () => ({ data: [] }),
+          create: async (params) => {
+            createParams = params;
+            const bad = (params.expand || []).find((path) => removedInvoiceExpand.test(path));
+            if (bad) throw new Error(`This property cannot be expanded (${bad}).`);
+            return { id: 'sub_basil', status: 'trialing', trial_end: 1, items: { data: [{ current_period_end: 3, price: { id: 'price_mock_monthly' } }] } };
+          },
+          cancel: async () => ({})
+        }
+      }
+    }).service.finalizeSubscription('u1', { plan: 'monthly', setup_intent_id: 'seti_1' }).catch((e) => ({ error: e.message }));
+    this.assert(finalizedNoExpand.subscription_id === 'sub_basil', 'finalize does not expand removed latest_invoice.payment_intent', JSON.stringify(finalizedNoExpand));
+    this.assert(!!createParams && !(createParams.expand || []).some((path) => removedInvoiceExpand.test(path)), 'subscriptions.create params omit latest_invoice.payment_intent expand');
+
     try { await this.makeBillingHarness({ ...user, id: 'u1', stripe_customer_id: null }).service.createPortalSession('u1', {}); this.assert(false, 'portal missing customer'); }
     catch (e) { this.assert(/No Stripe customer/.test(e.message), 'portal missing customer', e.message); }
     const portal = await this.makeBillingHarness({ ...user, id: 'u1', stripe_customer_id: 'cus_1' }).service.createPortalSession('u1', {});

@@ -710,8 +710,11 @@ class StripeBillingService {
         metadata: {
           user_id: userId,
           plan: normalizedPlan
-        },
-        expand: ['latest_invoice.payment_intent']
+        }
+        // No expand: Invoice.payment_intent was removed in API 2025-03-31.basil,
+        // so expanding latest_invoice.payment_intent is rejected by Stripe on
+        // the API version the SDK pins. Nothing here reads latest_invoice; if a
+        // client secret is ever needed, expand latest_invoice.confirmation_secret.
       };
       if (this.trialPeriodDays > 0) {
         createParams.trial_period_days = this.trialPeriodDays;
