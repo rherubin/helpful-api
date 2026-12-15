@@ -84,6 +84,15 @@ app.get('/health', (req, res) => {
   res.status(200).send('OK');
 });
 
+// Readiness: 200 only once initializeApp() has finished mounting every route,
+// 503 before that. /health answers as soon as the port is open, which is
+// before the routes exist, so anything that must wait for the API routes (the
+// CI test run) polls this instead. Railway liveness keeps using /health.
+let appReady = false;
+app.get('/health/ready', (req, res) => {
+  res.status(appReady ? 200 : 503).json({ ready: appReady });
+});
+
 // JSON diagnostics for local / integration tests (not used by Railway liveness).
 // Deliberately does not report TEST_MOCK_* flags — those must not be
 // discoverable without authentication. /health stays a plain "OK" for Railway.
@@ -493,6 +502,7 @@ async function initializeApp() {
       startGooglePlaySubscriptionRefreshJob(subscriptionService);
     }
     
+    appReady = true;
     console.log('Application initialized successfully.');
   } catch (error) {
     console.error('Error initializing application:', error);

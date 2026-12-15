@@ -1,4 +1,4 @@
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const crypto = require('crypto');
 const { isMockFlagEnabled } = require('../config/runtimeEnv');
 

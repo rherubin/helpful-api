@@ -19,11 +19,9 @@ Short, verified notes. If a fact is not true in the current `develop` tree, it d
 ## Tests
 
 - `npm test` is the live-server orchestrator in `tests/run-all-tests.js`. It does **not** currently include `tests/authz-idor-regression-test.js` or `tests/subscription-sandbox-reuse-test.js`. Those files exist; run them with `npm run test:authz-idor` and `node tests/subscription-sandbox-reuse-test.js`. (Coverage work in flight may fold them into the orchestrator later.)
-- There is no `npm run test:coverage` / `c8` script on `develop` yet.
 - `npm test` (`tests/run-all-tests.js`) defaults to `http://127.0.0.1:9000` and is overridden with `--url=`, not `TEST_BASE_URL`. Several standalone test files do read `TEST_BASE_URL`. The table in `tests/README.md` does not make that distinction.
-- The committed `node_modules` tree is incomplete (a clone will not start until you run `npm ci`). That is another reason to remove the tracked tree deliberately when you can.
+- `node_modules` is no longer tracked (removed December 2026). It was incomplete anyway, so a clone needs `npm ci`, which CI, Railway and the Dockerfile already run.
 - Real OpenAI suites (`tests/openai-test.js`, `tests/openai-load-benchmark.js`) are standalone on purpose — they spend tokens.
-- The root README still mentions `test_mock_llm` on `/health/diagnostics`. The code returns only `{"ok":true}`. Trust the code.
 
 ## Security follow-ups (not done)
 
@@ -31,7 +29,6 @@ Short, verified notes. If a fact is not true in the current `develop` tree, it d
 - `MYSQL_SSL_REJECT_UNAUTHORIZED` defaults to `false`. Turn it on once Railway MySQL's certificate chain is trusted.
 - Login lockout is an **in-memory** map in `middleware/security.js` (5 failures in 15 minutes → 5 minute lock). Multiple Railway replicas do not share it; a shared store (for example Redis) is required for a real lockout.
 - Open registration for app users is still allowed; tightening it is a product decision.
-- `node_modules` is listed in `.gitignore` but a historical tree is still tracked (thousands of files). Removing it is a repo-hygiene change with a large diff; do it deliberately.
 - Dependabot security updates are disabled. Dependabot version updates are configured in `.github/dependabot.yml` (weekly, grouped, into `develop`). Secret scanning and push protection are **enabled** on this public repository (confirmed via the GitHub API, 22 November 2026). They are not a substitute for keeping secrets out of git.
 - Firebase Admin / FCM remains optional; client Firebase keys live in the mobile apps and should be restricted in Google Cloud (mobile follow-up).
 

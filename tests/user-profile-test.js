@@ -370,6 +370,51 @@ class UserProfileTestRunner {
     }
   }
 
+  /**
+   * Regression: PUT /api/users/:id with an empty body (or one with no
+   * updatable fields) used to surface the model's "at least one field" error
+   * as a 500. It is a client error and must be a JSON 400.
+   */
+  async testEmptyUpdateBodyRejected() {
+    this.log('Testing empty body on PUT /api/users/:id', 'section');
+
+    const user = this.testData.user1;
+    if (!user) {
+      this.log('Skipping empty update body tests - missing test user', 'warn');
+      return;
+    }
+
+    const authHeaders = { Authorization: `Bearer ${user.token}` };
+    const put = (body) => axios.put(`${this.baseURL}/api/users/${user.id}`, body, {
+      headers: authHeaders,
+      timeout: this.timeout,
+      validateStatus: () => true
+    });
+
+    try {
+      const cases = [
+        ['an empty JSON object', put({})],
+        ['no body at all', put(undefined)],
+        ['only unknown fields', put({ not_a_profile_field: 'x' })]
+      ];
+      for (const [label, request] of cases) {
+        const response = await request;
+        this.assert(
+          response.status === 400
+            && response.data?.error === 'At least one field must be provided for update',
+          `PUT /api/users/:id with ${label} returns 400 JSON error`,
+          `Status: ${response.status}, Error: ${JSON.stringify(response.data?.error)}`
+        );
+      }
+
+      // A normal update right afterwards still succeeds
+      const ok = await put({ user_name: 'EmptyBodyBaseline' });
+      this.assert(ok.status === 200, 'PUT /api/users/:id with a valid field still returns 200', `Status: ${ok.status}`);
+    } catch (error) {
+      this.assert(false, 'Empty update body validation', `Error: ${error.response?.data?.error || error.message}`);
+    }
+  }
+
   // Test profile endpoint authentication
   async testProfileAuthentication() {
     this.log('Testing Profile Authentication', 'section');
@@ -987,6 +1032,9 @@ class UserProfileTestRunner {
       console.log('');
 
       await this.testNonStringProfileFieldsRejected();
+      console.log('');
+
+      await this.testEmptyUpdateBodyRejected();
       console.log('');
 
       // Small delay to avoid rate limiting
