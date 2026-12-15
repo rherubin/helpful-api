@@ -684,6 +684,97 @@ class MessagesTestRunner {
   }
 
   /**
+   * Regression: non-string content must be rejected with the same 400 JSON error
+   * as empty content, not a 500 (content.trim is not a function).
+   */
+  async testNonStringContentRejected() {
+    this.log('Testing non-string content on POST/PUT messages', 'section');
+    const token = this.testData.user1.token;
+
+    if (!this.testData.stepId) {
+      this.log('No program step available, skipping non-string content tests', 'warn');
+      return;
+    }
+
+    const badValues = [
+      ['number', 123],
+      ['object', { text: 'hi' }],
+      ['array', ['hi']],
+      ['boolean true', true]
+    ];
+
+    for (const [label, value] of badValues) {
+      const postResponse = await axios.post(
+        `${this.baseURL}/api/programSteps/${this.testData.stepId}/messages`,
+        { content: value },
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: this.timeout,
+          validateStatus: () => true
+        }
+      );
+      this.assert(
+        postResponse.status === 400 && postResponse.data?.error === 'Message content is required',
+        `Add message with ${label} content returns 400 'Message content is required'`,
+        `Status: ${postResponse.status}, Error: ${JSON.stringify(postResponse.data?.error)}`
+      );
+
+      if (this.testData.messageId) {
+        const putResponse = await axios.put(
+          `${this.baseURL}/api/programSteps/${this.testData.stepId}/messages/${this.testData.messageId}`,
+          { content: value },
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            timeout: this.timeout,
+            validateStatus: () => true
+          }
+        );
+        this.assert(
+          putResponse.status === 400 && putResponse.data?.error === 'Message content is required',
+          `Update message with ${label} content returns 400 'Message content is required'`,
+          `Status: ${putResponse.status}, Error: ${JSON.stringify(putResponse.data?.error)}`
+        );
+      }
+    }
+
+    // Existing behavior for missing/null/empty content is unchanged
+    for (const [label, body] of [['null', { content: null }], ['missing', {}]]) {
+      const response = await axios.post(
+        `${this.baseURL}/api/programSteps/${this.testData.stepId}/messages`,
+        body,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: this.timeout,
+          validateStatus: () => true
+        }
+      );
+      this.assert(
+        response.status === 400 && response.data?.error === 'Message content is required',
+        `Add message with ${label} content still returns 400 'Message content is required'`,
+        `Status: ${response.status}, Error: ${JSON.stringify(response.data?.error)}`
+      );
+    }
+
+    // A valid string still works on update
+    if (this.testData.messageId) {
+      const okResponse = await axios.put(
+        `${this.baseURL}/api/programSteps/${this.testData.stepId}/messages/${this.testData.messageId}`,
+        { content: 'Updated with a valid string after non-string attempts.' },
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: this.timeout,
+          validateStatus: () => true
+        }
+      );
+      this.assert(
+        okResponse.status === 200,
+        'Update message with valid string content still returns 200',
+        `Status: ${okResponse.status}`
+      );
+    }
+  }
+
+  /**
    * Test message listing after adding messages
    */
   async testMessageListingAfterAdd() {
@@ -821,6 +912,7 @@ class MessagesTestRunner {
     await this.testListMessages();
     await this.testAddMessage();
     await this.testUpdateMessage();
+    await this.testNonStringContentRejected();
     await this.testMessageListingAfterAdd();
 
     return this.printSummary();

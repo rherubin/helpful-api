@@ -296,6 +296,80 @@ class UserProfileTestRunner {
     }
   }
 
+  /**
+   * Regression: PUT /api/users/:id must reject non-string text profile fields
+   * (arrays, objects, numbers, booleans) with 400 instead of storing them coerced.
+   */
+  async testNonStringProfileFieldsRejected() {
+    this.log('Testing non-string text fields on PUT /api/users/:id', 'section');
+
+    const user = this.testData.user1;
+    if (!user) {
+      this.log('Skipping non-string profile field tests - missing test user', 'warn');
+      return;
+    }
+
+    const authHeaders = { Authorization: `Bearer ${user.token}` };
+    const put = (body) => axios.put(`${this.baseURL}/api/users/${user.id}`, body, {
+      headers: authHeaders,
+      timeout: this.timeout,
+      validateStatus: () => true
+    });
+    const getStored = async (field) => {
+      const response = await axios.get(`${this.baseURL}/api/users/${user.id}`, {
+        headers: authHeaders,
+        timeout: this.timeout
+      });
+      return response.data[field] !== undefined ? response.data[field] : response.data.user?.[field];
+    };
+
+    const badValues = [
+      ['array', ['Ann']],
+      ['object', { name: 'Ann' }],
+      ['number', 42],
+      ['boolean', true]
+    ];
+
+    try {
+      const baseline = await put({ user_name: 'ValidationBaseline' });
+      this.assert(baseline.status === 200, 'PUT /api/users/:id with string user_name returns 200', `Status: ${baseline.status}`);
+
+      for (const [label, value] of badValues) {
+        const response = await put({ user_name: value });
+        this.assert(
+          response.status === 400 && response.data?.error === 'user_name must be a string',
+          `PUT /api/users/:id with ${label} user_name returns 400 'user_name must be a string'`,
+          `Status: ${response.status}, Error: ${JSON.stringify(response.data?.error)}`
+        );
+        const stored = await getStored('user_name');
+        this.assert(
+          stored === 'ValidationBaseline',
+          `Rejected ${label} user_name is not stored`,
+          `Stored: ${JSON.stringify(stored)}`
+        );
+      }
+
+      // Sibling text fields have the same check
+      for (const field of ['partner_name', 'org_name', 'org_city', 'org_state']) {
+        const response = await put({ [field]: ['x', 'y'] });
+        this.assert(
+          response.status === 400 && response.data?.error === `${field} must be a string`,
+          `PUT /api/users/:id with array ${field} returns 400 '${field} must be a string'`,
+          `Status: ${response.status}, Error: ${JSON.stringify(response.data?.error)}`
+        );
+      }
+
+      // null still clears user_name (unchanged behavior)
+      const nullResponse = await put({ user_name: null });
+      this.assert(nullResponse.status === 200, 'PUT /api/users/:id with null user_name still returns 200', `Status: ${nullResponse.status}`);
+
+      const restore = await put({ user_name: 'ValidationBaseline' });
+      this.assert(restore.status === 200, 'PUT /api/users/:id restores string user_name', `Status: ${restore.status}`);
+    } catch (error) {
+      this.assert(false, 'Non-string profile field validation', `Error: ${error.response?.data?.error || error.message}`);
+    }
+  }
+
   // Test profile endpoint authentication
   async testProfileAuthentication() {
     this.log('Testing Profile Authentication', 'section');
@@ -911,6 +985,12 @@ class UserProfileTestRunner {
 
       await this.testUserByIdAndUpdate();
       console.log('');
+
+      await this.testNonStringProfileFieldsRejected();
+      console.log('');
+
+      // Small delay to avoid rate limiting
+      await new Promise(resolve => setTimeout(resolve, 1000));
 
       // Small delay to avoid rate limiting
       await new Promise(resolve => setTimeout(resolve, 1000));
