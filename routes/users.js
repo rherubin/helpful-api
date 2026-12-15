@@ -431,6 +431,9 @@ function createUserRoutes(
         return res.status(409).json({ error: error.message });
       } else if (error.message.includes('Children must be')) {
         return res.status(400).json({ error: error.message });
+      } else if (error.message === 'At least one field must be provided for update') {
+        // Empty body, or a body with none of the updatable fields.
+        return res.status(400).json({ error: error.message });
       } else if (error.message.startsWith('Password')) {
         return res.status(400).json({ error: error.message });
       } else {
