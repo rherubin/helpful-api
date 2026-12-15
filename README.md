@@ -13,7 +13,7 @@ Express REST API (MySQL) for **Sit Together** and the Helpful mobile apps: accou
 
 There is no password-reset, email, or magic-link flow. LLM calls are **OpenAI only** (Helpful vs Hopeful are prompt tracks, not vendors).
 
-**Stack:** Node **18** in production (Dockerfile / Nixpacks; `package.json` engines `>=16`), Express 4, MySQL 8, JWT + bcrypt, OpenAI Chat Completions (`BasePromptService`), Stripe, optional Firebase Admin (FCM). Railway-first: `PORT` is required; `MYSQL_URL` is supported.
+**Stack:** Node **24** (`.nvmrc`, Dockerfile, Nixpacks; `package.json` engines `>=24.0.0`), Express 5, MySQL 8, JWT + bcrypt, OpenAI Chat Completions (`BasePromptService`), Stripe, optional Firebase Admin (FCM). Railway-first: `PORT` is required; `MYSQL_URL` is supported.
 
 Deeper docs (this README is the client contract):
 
@@ -94,8 +94,10 @@ Deeper docs (this README is the client contract):
 
 ### 1. Install
 
+Node 24 and `npm ci` (clean install from `package-lock.json`; this is also what CI and Railway run). `node_modules/` is not committed.
+
 ```bash
-npm install
+npm ci
 ```
 
 ### 2. Environment
@@ -174,7 +176,11 @@ OPENAI_API_KEY=your-openai-api-key
 |----------|----------|---------|--------|
 | `PORT` | **Yes** | — | Process exits if missing |
 | `HOST` | No | `0.0.0.0` | Listen address |
-| `MYSQL_*` / `MYSQL_URL` | Yes (DB) | localhost/root/helpful_db | URL overrides individuals |
+| `MYSQL_*` / `MYSQL_URL` | Yes (DB) | localhost/root/helpful_db | URL overrides individuals; `MYSQL_URL` always connects with TLS |
+| `MYSQL_SSL` | No | unset | `true` connects with TLS. Use it for a TLS-only MySQL server; the local test runs in the Testing section use it. Does not verify the certificate by itself |
+| `MYSQL_SSL_REJECT_UNAUTHORIZED` | No | `false` | `true` verifies the MySQL server certificate chain (needs a trusted chain; Railway MySQL's is not in the public CA set) |
+| `CORS_ORIGIN` | No | unset | Comma-separated browser-origin allowlist. Unset reflects any `Origin` |
+| `TRUST_PROXY` | No | unset | `true` trusts one `X-Forwarded-For` hop. Implied on Railway; leave unset for an unproxied local process |
 | `JWT_SECRET` / `JWT_REFRESH_SECRET` | Prod yes | insecure strings | Change in production |
 | `JWT_EXPIRES_IN` | No | `24h` | App access token (AuthService) |
 | `JWT_REFRESH_EXPIRES_IN` | No | `14d` | App refresh token string |
@@ -214,10 +220,12 @@ OPENAI_API_KEY=your-openai-api-key
 | `STRIPE_WEBHOOK_SECRET` | For webhooks | — | Signing secret for `/api/billing/webhook` |
 | `STRIPE_PRICE_MONTHLY` / `STRIPE_PRICE_YEARLY` | For Stripe | — | Price IDs; catalog in [`docs/stripe-billing.md`](./docs/stripe-billing.md) |
 | `STRIPE_TRIAL_PERIOD_DAYS` | No | `7` | Trial length on new subscriptions |
+| `STRIPE_CHECKOUT_SUCCESS_URL` / `STRIPE_CHECKOUT_CANCEL_URL` / `STRIPE_PORTAL_RETURN_URL` | No | `http://localhost:3000/get-started…` | Default return URLs for hosted Checkout and the Customer Portal; each must match an allowed origin |
 | `STRIPE_CHECKOUT_ALLOWED_ORIGINS` | For Checkout/Portal URLs | — | Comma-separated origins; fallback `WEB_APP_ORIGIN` (default `http://localhost:3000`) |
 | `WEB_APP_ORIGIN` | No | `http://localhost:3000` | Fallback origin for Stripe return URLs (web local default is **8080**) |
 | `TEST_MOCK_STRIPE` | No | — | In-process Stripe mock (local/CI; never on Railway) |
 | `RAILWAY_ENVIRONMENT` / `RAILWAY_ENVIRONMENT_NAME` | No | — | If production, logs an error when Stripe keys are test-mode |
+| `RAILWAY_PROJECT_ID` / `RAILWAY_ENVIRONMENT_ID` | No | — | Set by Railway; their presence marks a Railway deploy (see `config/runtimeEnv.js`) |
 
 **LLM provider:** OpenAI only (`BasePromptService`). There is no Anthropic/Gemini client in this codebase. Helpful vs Hopeful are **prompt product tracks**, not different vendors.
 
@@ -254,8 +262,9 @@ npm start          # node server.js
 npm run dev        # nodemon
 ```
 
-- Health: `GET http://localhost:9000/health` → plain text `OK`
-- Diagnostics: `GET /health/diagnostics` → `{ "ok": true, "test_mock_llm": false }`
+- Health: `GET http://localhost:9000/health` → plain text `OK` as soon as the port is open (Railway liveness)
+- Ready: `GET /health/ready` → `{ "ready": true }` (**200**) once startup has finished and every route is mounted, `{ "ready": false }` (**503**) before that. Scripts and CI that call `/api/*` right after starting the server should wait on this, not `/health`
+- Diagnostics: `GET /health/diagnostics` → `{ "ok": true }` (deliberately nothing else)
 - Root: `GET /` → plain text `Helpful API is running`
 
 ---
@@ -264,7 +273,7 @@ npm run dev        # nodemon
 
 | Area | Endpoints |
 |------|-----------|
-| Health | `GET /health`, `GET /health/diagnostics`, `GET /` |
+| Health | `GET /health`, `GET /health/ready`, `GET /health/diagnostics`, `GET /` |
 | Auth | `POST /api/login`, `/api/refresh`, `/api/logout`, `/api/token-info`, `GET /api/profile` |
 | Users | `POST/GET/PUT/DELETE /api/users…`, restore, deleted list |
 | Pairing | `/api/pairing/*` and alias `GET /api/pairings` |
@@ -391,8 +400,9 @@ User-facing names use **`user_name`** and **`partner_name`** (not first/last).
 
 | Method | Path | Auth | Response |
 |--------|------|------|----------|
-| GET | `/health` | none | text `OK` |
-| GET | `/health/diagnostics` | none | `{ ok, test_mock_llm }` |
+| GET | `/health` | none | text `OK` (port is open; routes may not be mounted yet) |
+| GET | `/health/ready` | none | **200** `{ ready: true }` after startup finished and all routes are mounted, else **503** `{ ready: false }` |
+| GET | `/health/diagnostics` | none | `{ ok: true }` |
 | GET | `/` | none | text `Helpful API is running` |
 
 ### Authentication
@@ -1308,13 +1318,23 @@ Sit Session create / prep / generate curls live under [Prompt sessions (“Sit S
 
 ## Testing
 
-Requires a running API (unless `test:ci` / `--skip-server-check`) and MySQL. Prefer mock modes so CI does not spend OpenAI/FCM:
+Requires a running API (unless `test:ci` / `--skip-server-check`) and a MySQL 8 server. Mock every third-party integration so runs do not spend OpenAI/Stripe/FCM quota. A local run, with the same env CI uses:
 
 ```bash
-TEST_MOCK_LLM=true TEST_MOCK_PUSH=true TEST_MOCK_IAP=true npm start
-# other terminal:
+npm ci
+export PORT=9000 HOST=127.0.0.1
+export MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=root MYSQL_DATABASE=helpful_db
+export MYSQL_PASSWORD=...        # your local value
+export MYSQL_SSL=true            # when the MySQL server requires TLS
+export JWT_SECRET=...  JWT_REFRESH_SECRET=...   # any local values
+export TEST_MOCK_LLM=true TEST_MOCK_PUSH=true TEST_MOCK_IAP=true TEST_MOCK_STRIPE=true
+npm start &
+# wait until routes are mounted (not just until the port is open):
+until curl -sf http://127.0.0.1:9000/health/ready >/dev/null; do sleep 1; done
 npm test
 ```
+
+To use another port, pass `--url=http://127.0.0.1:<port>` to the runner (`npm test -- --url=…`).
 
 Test emails use **`@example.com`** so `npm run test:cleanup` can remove them safely. Details: `tests/README.md`.
 
@@ -1342,6 +1362,10 @@ Test emails use **`@example.com`** so `npm run test:cleanup` can remove them saf
 | `npm run test:prompt-sessions` | Sit Sessions: solo + paired + pending pairing, prep, generate |
 | `npm run test:prompt-session-generate-demo` | Solo create → prep → generate demo; prints `generation` state for debugging |
 | `npm run test:cleanup` | Delete `@example.com` test rows |
+| `npm run test:coverage` | Suite under `c8` (`scripts/run-coverage.js`) |
+| `npm run test:urgent-gaps` / `test:remaining-gaps` / `test:branch-coverage` / `test:resource-coverage` / `test:coverage-80` | Gap-closing suites (urgent gaps, remaining gaps, branch, resource, 80% coverage); each file is under `tests/` |
+| `npm run test:subscription-sandbox-reuse` | Apple sandbox receipt reuse |
+| `npm run test:refresh-token-hashing` | Refresh-token hashing unit check |
 | `npm run purge:prompt-sessions` | Dry-run: count all Sit Sessions on target DB |
 | `npm run purge:prompt-sessions:confirm` | **Delete all** Sit Sessions + preps (see [Purge](#purge-all-sit-sessions-dev--env-reset)) |
 
@@ -1433,9 +1457,10 @@ helpful-api/
 ├── tests/
 ├── server.js
 ├── package.json
-├── Dockerfile                        # node:18-alpine
-├── railway.json
-├── nixpacks.toml                     # Node 18
+├── Dockerfile                        # node:24-alpine, npm ci --only=production
+├── railway.json                      # Nixpacks builder, restart on failure
+├── nixpacks.toml                     # Node 24, npm ci, npm start
+├── .nvmrc                            # 24 (CI reads it)
 └── .env.example
 ```
 
@@ -1443,10 +1468,11 @@ helpful-api/
 
 ## Deployment notes
 
-- **Runtime:** Node **18** (Dockerfile + Nixpacks). `package.json` engines allow `>=16`.
+- **Runtime:** Node **24** (`.nvmrc`, Dockerfile, `nixpacks.toml`). `package.json` engines require `>=24.0.0`.
+- **Deploy flow:** Railway builds with `npm ci` (`nixpacks.toml`) and starts with `npm start`; nothing relies on committed dependencies. A merge to `develop` auto-deploys the Railway develop environment ([helpful-api-dev](https://helpful-api-dev.up.railway.app)). A merge to `main` auto-deploys production. Work goes through pull requests into `develop`; releases are a `develop` → `main` pull request ([`docs/runbooks/release.md`](./docs/runbooks/release.md)).
 - **Railway / containers:** set `PORT`, `MYSQL_URL` (or MySQL vars), `JWT_*`, `OPENAI_API_KEY`. Optional: Firebase JSON, Stripe (`STRIPE_SECRET_KEY`, webhook secret, price IDs, `STRIPE_CHECKOUT_ALLOWED_ORIGINS`).
 - Schema auto-creates; no separate migrate step.
-- Health checks should hit `GET /health` (plain text).
+- Health checks should hit `GET /health` (plain text). `GET /health/ready` is for scripts that need the routes mounted.
 - Multi-instance: login lockout is **in-process memory** only. Background jobs also run in-process on **every** instance — disable extras with interval `0` if you scale out.
 - Production Stripe: live keys (`rk_live_` / `sk_live_`) + live prices. `RAILWAY_ENVIRONMENT*` logs an error if production is still on test keys.
 - Staging / prod URLs: [`docs/stripe-billing.md`](./docs/stripe-billing.md) (Railway environments table).

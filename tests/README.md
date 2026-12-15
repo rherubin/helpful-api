@@ -8,7 +8,7 @@ For API surface and product behavior, see the root [README.md](../README.md).
 
 ```bash
 # Terminal 1 — mock LLM + push
-TEST_MOCK_LLM=true TEST_MOCK_PUSH=true TEST_MOCK_IAP=true npm start
+TEST_MOCK_LLM=true TEST_MOCK_PUSH=true TEST_MOCK_IAP=true TEST_MOCK_STRIPE=true npm start
 
 # Terminal 2
 npm test                 # full suite
