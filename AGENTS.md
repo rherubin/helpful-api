@@ -15,7 +15,7 @@ Production and develop are hosted on Railway and auto-deploy from `main` and `de
 | Production | https://helpful-api-prod.up.railway.app | `main` |
 | Develop | https://helpful-api-dev.up.railway.app | `develop` |
 
-Health: `GET /health` returns plain text `OK`. `GET /health/diagnostics` returns only `{"ok":true}` (it must not expose mock flags or other internals).
+Health: `GET /health` returns plain text `OK` as soon as the port is open. `GET /health/ready` returns `{"ready":true}` (200) only after startup has mounted every route and `{"ready":false}` (503) before that; anything that calls `/api/*` right after starting the server waits on it. `GET /health/diagnostics` returns only `{"ok":true}` (it must not expose mock flags or other internals).
 
 ## Architecture
 
@@ -49,10 +49,10 @@ Prompt product tracks (Helpful vs Hopeful) are implemented in `services/HelpfulP
 
 ## Local setup
 
-Requirements: **Node 24** (see `.nvmrc`; `package.json` `engines.node` is `>=24.0.0`) and a local **MySQL 8** server. CI uses `mysql:8.0`. MariaDB may work but is not what CI or the README use.
+Requirements: **Node 24** (see `.nvmrc`; `package.json` `engines.node` is `>=24.0.0`) and a local **MySQL 8** server. CI uses `mysql:8.0`. MariaDB may work but is not what CI or the README use. If your MySQL server requires TLS, set `MYSQL_SSL=true` (certificate checking stays off unless `MYSQL_SSL_REJECT_UNAUTHORIZED=true`).
 
 ```bash
-npm ci                 # required; the committed node_modules tree is incomplete
+npm ci                 # required; node_modules/ is not committed
 cp .env.example .env
 # Set PORT=9000, MYSQL_* (or MYSQL_URL), and JWT_SECRET / JWT_REFRESH_SECRET.
 # For local-only work, placeholder JWT values only warn; Railway and production refuse to start without real secrets.
@@ -98,9 +98,9 @@ npm test -- --url=http://127.0.0.1:9011
 
 Some standalone suites *do* honor `TEST_BASE_URL`. Set both if you run a mix. `tests/README.md` currently lists `TEST_BASE_URL` as if it applied to the whole suite; that is only true for those standalone files.
 
-CI (`.github/workflows/ci.yml`) starts MySQL 8, sets `PORT=9000`, `JWT_SECRET` / `JWT_REFRESH_SECRET`, `MYSQL_*` pointing at the service container, and the four `TEST_MOCK_*` flags above, then `npm start` and `npm test`. Use those same flags locally. CI runs on PRs and pushes to `main` and `develop`, and by hand (`gh workflow run ci.yml --ref <branch>`); docs-only changes skip CI and CodeQL but not the secret scan. Dependabot (`.github/dependabot.yml`) opens at most one grouped update PR per ecosystem (npm, GitHub Actions) each Monday, into `develop`.
+CI (`.github/workflows/ci.yml`) starts MySQL 8, sets `PORT=9000`, `JWT_SECRET` / `JWT_REFRESH_SECRET`, `MYSQL_*` pointing at the service container, and the four `TEST_MOCK_*` flags above, then `npm start`, waits for `GET /health/ready` (routes mounted, not just the port open), and runs `npm test`. Use those same flags locally. CI runs on PRs and pushes to `main` and `develop`, and by hand (`gh workflow run ci.yml --ref <branch>`); docs-only changes skip CI and CodeQL but not the secret scan. Dependabot (`.github/dependabot.yml`) opens at most one grouped update PR per ecosystem (npm, GitHub Actions) each Monday, into `develop`.
 
-There is **no** `test:coverage` script and no `c8` dependency on `develop` as of this writing. Open coverage work may add that later; do not assume the command exists until it is in `package.json`.
+`npm run test:coverage` runs the suite under `c8` (`scripts/run-coverage.js`).
 
 All test users must use `@example.com` so cleanup is safe. Suite map, standalone files, and env vars: [tests/README.md](tests/README.md).
 
@@ -156,7 +156,7 @@ function createPairingRoutes(pairingService, authService, pushNotificationServic
 - `CORS_ORIGIN` is an optional comma-separated allowlist. When unset, the API reflects any `Origin` (historical default). Set it in production once the real web origins are confirmed (for example `https://sittogether.org,https://www.sittogether.org`).
 - `POST /api/token-info` returns **404** in production. It remains available on develop and local.
 - Admin JWTs (`type === 'admin'`) are rejected on user routes with 403 unless the middleware is called with `{ allowAdmin: true }`.
-- Do not commit secrets, service-account JSON, `.p8` keys, or `.env` files. `node_modules/` is in `.gitignore` but an old tree is still tracked; do not add more of it.
+- Do not commit secrets, service-account JSON, `.p8` keys, or `.env` files. `node_modules/` is in `.gitignore` and is not tracked; never force-add it.
 - JWT signing secrets were rotated on 21 November 2026 after older values appeared in public git history (July–August 2025). Rotation how-to: [docs/runbooks/rotate-jwt-secrets.md](docs/runbooks/rotate-jwt-secrets.md).
 - Google Play receipt verification and the org-policy blocker for key creation: [docs/runbooks/google-play-service-account.md](docs/runbooks/google-play-service-account.md) and [docs/google-play-billing.md](docs/google-play-billing.md).
 - Known gaps and deferred hardening: [docs/learnings.md](docs/learnings.md).
