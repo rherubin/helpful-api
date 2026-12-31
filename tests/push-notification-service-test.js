@@ -45,10 +45,11 @@ function buildFakeMessaging() {
         if (typeof queued === 'function') return queued(message);
         return queued;
       }
+      const targets = [...(message.tokens || []), ...(message.fids || [])];
       return {
-        successCount: message.tokens.length,
+        successCount: targets.length,
         failureCount: 0,
-        responses: message.tokens.map(() => ({
+        responses: targets.map(() => ({
           success: true,
           messageId: 'mock-msg-id'
         }))
@@ -113,6 +114,10 @@ function buildSilentLogger() {
 
 function deadTokenError() {
   return { code: 'messaging/registration-token-not-registered', message: 'Token unregistered' };
+}
+
+function deadFidError() {
+  return { code: 'messaging/installation-id-not-registered', message: 'Installation ID unregistered' };
 }
 
 function transientError() {
@@ -431,6 +436,63 @@ class PushNotificationServiceTestRunner {
   }
 
   // ───────────────────────────────────────────────────────────────────
+  // Firebase Installation IDs
+  // ───────────────────────────────────────────────────────────────────
+  async runFidTests() {
+    this.log('Firebase Installation IDs', 'section');
+    const fid = 'cFidFidFidFidFidFidFid';
+    const legacy = 'legacy-token-aaaaaaaa';
+    const withFids = (model) => {
+      const original = model.getUserDeviceTokensWithStrings;
+      model.getUserDeviceTokensWithStrings = async (userId) =>
+        (await original(userId)).map(r => ({ ...r, is_fid: r.device_token === fid ? 1 : 0 }));
+    };
+
+    {
+      const { service, messaging, model } = this.buildService({ 'user-1': [fid] });
+      withFids(model);
+      const result = await service.sendToUser('user-1', { title: 'Hi' });
+      const sent = messaging.__sentCalls[0];
+      this.assert(sent.fids && sent.fids[0] === fid, 'FID is sent in fids');
+      this.assert(sent.tokens === undefined, 'FID-only send omits tokens');
+      this.assert(result.successCount === 1, 'FID send succeeds');
+    }
+
+    {
+      const { service, messaging, model } = this.buildService({ 'user-1': [fid], 'user-2': [legacy] });
+      withFids(model);
+      messaging.__queue.push({
+        successCount: 1,
+        failureCount: 1,
+        responses: [{ success: true, messageId: 'm-1' }, { success: false, error: deadFidError() }]
+      });
+      await service.sendToUsers(['user-1', 'user-2'], { title: 'Hi' });
+      const sent = messaging.__sentCalls[0];
+      this.assert(sent.tokens[0] === legacy && sent.fids[0] === fid, 'Mixed send splits tokens and fids');
+      this.assert(
+        model.__removedTokens.length === 1 && model.__removedTokens[0] === fid,
+        'Dead FID is pruned after tokens-then-fids response mapping'
+      );
+    }
+
+    {
+      const { service, messaging, model } = this.buildService({ 'user-1': [fid] });
+      withFids(model);
+      messaging.__queue.push({
+        successCount: 0,
+        failureCount: 1,
+        responses: [{ success: false, error: deadFidError() }]
+      });
+      const result = await service.sendToUser('user-1', { title: 'Hi' });
+      this.assert(result.invalidTokens[0] === fid, 'Unregistered FID is reported invalid');
+      this.assert(
+        model.__removedTokens.length === 1 && model.__removedTokens[0] === fid,
+        'Unregistered FID is pruned'
+      );
+    }
+  }
+
+  // ───────────────────────────────────────────────────────────────────
   // Payload builder — data coercion + APNs/Android specifics
   // ───────────────────────────────────────────────────────────────────
   async runPayloadBuilderTests() {
@@ -581,6 +643,7 @@ class PushNotificationServiceTestRunner {
     await this.runSendToTokensThrowTests();
     await this.runSendToUserTests();
     await this.runSendToUsersTests();
+    await this.runFidTests();
     await this.runPayloadBuilderTests();
     await this.runNotConfiguredTests();
     await this.runRealFirebaseInitTests();

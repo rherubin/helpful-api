@@ -22,6 +22,7 @@ class DeviceToken {
         user_id VARCHAR(50) NOT NULL,
         device_token VARCHAR(512) NOT NULL,
         platform ENUM('ios', 'android', 'web') NOT NULL,
+        is_fid TINYINT(1) NOT NULL DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         last_used_at DATETIME NULL,
@@ -91,6 +92,24 @@ class DeviceToken {
         } catch (luErr) {
           console.warn('Migration warning for device_tokens last_used_at column:', luErr.message);
         }
+
+        // Migration: add is_fid. Existing rows are legacy FCM registration tokens.
+        try {
+          const isFidCol = await this.queryOne(`
+            SELECT COLUMN_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'device_tokens'
+              AND COLUMN_NAME = 'is_fid'
+          `);
+
+          if (!isFidCol) {
+            await this.query('ALTER TABLE device_tokens ADD COLUMN is_fid TINYINT(1) NOT NULL DEFAULT 0 AFTER platform');
+            console.log('Migrated device_tokens table: added is_fid column');
+          }
+        } catch (fidErr) {
+          console.warn('Migration warning for device_tokens is_fid column:', fidErr.message);
+        }
       } catch (migrationErr) {
         console.warn('Migration warning for device_tokens platform column:', migrationErr.message);
       }
@@ -113,8 +132,11 @@ class DeviceToken {
    * any rows for the same token owned by *other* users are deleted so an
    * account switch on the same phone cannot leave the token subscribed to
    * multiple users (which would leak push payloads across accounts).
+   *
+   * `isFid` marks deviceToken as a Firebase Installation ID. Clients that do not
+   * send it are treated as legacy FCM registration tokens.
    */
-  async registerDeviceToken(userId, deviceToken, platform) {
+  async registerDeviceToken(userId, deviceToken, platform, isFid = false) {
     const validPlatforms = ['ios', 'android', 'web'];
     if (!validPlatforms.includes(platform)) {
       throw new Error(`Invalid platform. Must be one of: ${validPlatforms.join(', ')}`);
@@ -152,12 +174,13 @@ class DeviceToken {
       // Single atomic upsert — no race between check and write.
       // last_used_at is set on registration (device is actively being used) and on push success.
       await this.query(`
-        INSERT INTO device_tokens (id, user_id, device_token, platform, created_at, updated_at, last_used_at)
-        VALUES (?, ?, ?, ?, NOW(), NOW(), NOW())
+        INSERT INTO device_tokens (id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at)
+        VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NOW())
         ON DUPLICATE KEY UPDATE
           platform = VALUES(platform),
+          is_fid = VALUES(is_fid),
           last_used_at = NOW()
-      `, [id, userId, deviceToken, platform]);
+      `, [id, userId, deviceToken, platform, isFid ? 1 : 0]);
 
       return { id, isNew: !existing };
     } catch (err) {
@@ -195,7 +218,7 @@ class DeviceToken {
   async getUserDeviceTokensWithStrings(userId) {
     try {
       return await this.query(
-        `SELECT id, user_id, device_token, platform, created_at, updated_at, last_used_at
+        `SELECT id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at
          FROM device_tokens
          WHERE user_id = ?
          ORDER BY updated_at DESC, created_at DESC`,
@@ -219,7 +242,7 @@ class DeviceToken {
     const placeholders = unique.map(() => '?').join(',');
     try {
       return await this.query(
-        `SELECT id, user_id, device_token, platform, created_at, updated_at, last_used_at
+        `SELECT id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at
          FROM device_tokens
          WHERE user_id IN (${placeholders})
          ORDER BY updated_at DESC, created_at DESC`,

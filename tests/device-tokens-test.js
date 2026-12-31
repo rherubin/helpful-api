@@ -112,6 +112,8 @@ class DeviceTokenTestRunner {
       [{ device_token: 'a'.repeat(513), platform: 'ios' },      'device_token too long (>512 chars)'],
       [{ device_token: 'a'.repeat(32) },                        'Missing platform'],
       [{ device_token: 'a'.repeat(32), platform: 'blackberry' },'Invalid platform value'],
+      [{ device_token: 'a'.repeat(32), platform: 'ios', is_fid: 'true' }, 'Non-boolean is_fid'],
+      [{ device_token: 'a'.repeat(32), platform: 'ios', is_fid: 1 },     'Numeric is_fid'],
     ];
 
     for (const [body, label] of cases) {
@@ -175,6 +177,42 @@ class DeviceTokenTestRunner {
     }
 
     return recordId;
+  }
+
+  // ─────────────────────────────────────────────
+  // Firebase Installation IDs
+  // ─────────────────────────────────────────────
+  async runFidRegistrationTests(user) {
+    this.log('Firebase Installation IDs', 'section');
+    const fid = `fid-installation-${Date.now()}`;
+    try {
+      const created = await axios.post(`${this.baseURL}/api/device-tokens`, {
+        device_token: fid,
+        platform: 'android',
+        is_fid: true
+      }, {
+        headers: { Authorization: `Bearer ${user.token}` },
+        timeout: this.timeout
+      });
+      this.assert(created.status === 201, 'FID registration returns 201', `Status: ${created.status}`);
+      this.assert(created.data.device_token?.platform === 'android', 'FID registration reflects platform');
+      this.assert(!created.data.device_token?.device_token, 'FID registration does not echo the raw token');
+
+      const again = await axios.post(`${this.baseURL}/api/device-tokens`, {
+        device_token: fid,
+        platform: 'android',
+        is_fid: true
+      }, {
+        headers: { Authorization: `Bearer ${user.token}` },
+        timeout: this.timeout
+      });
+      this.assert(again.status === 200, 'FID re-registration returns 200', `Status: ${again.status}`);
+
+      const omitted = await this.registerToken(user, `${fid}-legacy`, 'android');
+      this.assert([200, 201].includes(omitted.status), 'Omitting is_fid still registers a legacy token', `Status: ${omitted.status}`);
+    } catch (err) {
+      this.assert(false, 'FID registration tests', `Error: ${err.response?.data?.error || err.message}`);
+    }
   }
 
   // ─────────────────────────────────────────────
@@ -405,6 +443,7 @@ class DeviceTokenTestRunner {
     await this.runAuthTests();
     await this.runValidationTests(userA);
     const recordId = await this.runRegistrationTests(userA);
+    await this.runFidRegistrationTests(userA);
     await this.runListTests(userA);
     await this.runDeletionTests(userA, recordId);
     await this.runIsolationTests(userA, userB);

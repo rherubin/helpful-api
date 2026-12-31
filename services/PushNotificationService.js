@@ -21,7 +21,10 @@
  *   - sendToUsers(userIds, payload)   → fan out to many users' devices
  *
  * Low-level API (rarely needed directly):
- *   - sendToTokens(tokens, payload)   → push to specific raw token strings
+ *   - sendToTokens(tokens, payload, fids) → push to specific raw token strings
+ *
+ * Targets: rows with is_fid set are Firebase Installation IDs and are sent in
+ * `fids`. Older app versions still register legacy tokens, sent in `tokens`.
  *
  * Dead-token cleanup: FCM responses include per-token error codes when a
  * token is no longer registered or is invalid. The high-level methods
@@ -46,10 +49,10 @@
 let firebaseAppModule = null;
 let firebaseMessagingModule = null;
 
-// FCM error codes that indicate a token is permanently dead and should be
-// purged from device_tokens. Other failures (auth, quota, transient, and
-// server credential / project mismatches) are logged but tokens are kept
-// so a retry can succeed after the underlying issue is fixed.
+// FCM error codes that indicate a token or installation ID is permanently dead
+// and should be purged from device_tokens. Other failures (auth, quota,
+// transient, and server credential / project mismatches) are logged but rows
+// are kept so a retry can succeed after the underlying issue is fixed.
 //
 // Deliberately NOT included:
 //   - messaging/mismatched-credential — means the Admin SDK credential does
@@ -62,6 +65,7 @@ let firebaseMessagingModule = null;
 const FCM_DEAD_TOKEN_CODES = new Set([
   'messaging/registration-token-not-registered',
   'messaging/invalid-registration-token',
+  'messaging/installation-id-not-registered',
   'messaging/invalid-argument'
 ]);
 
@@ -186,14 +190,17 @@ class PushNotificationService {
    */
   _buildMockMessaging() {
     return {
-      sendEachForMulticast: async (message) => ({
-        successCount: message.tokens.length,
-        failureCount: 0,
-        responses: message.tokens.map(() => ({
-          success: true,
-          messageId: `mock-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-        }))
-      })
+      sendEachForMulticast: async (message) => {
+        const targets = [...(message.tokens || []), ...(message.fids || [])];
+        return {
+          successCount: targets.length,
+          failureCount: 0,
+          responses: targets.map(() => ({
+            success: true,
+            messageId: `mock-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+          }))
+        };
+      }
     };
   }
 
@@ -202,7 +209,7 @@ class PushNotificationService {
    * so we coerce here to spare callers a footgun (FCM rejects non-string
    * data values with a confusing error).
    */
-  _buildMessage(tokens, payload) {
+  _buildMessage(tokens, payload, fids = []) {
     const data = {};
     if (payload.data && typeof payload.data === 'object') {
       for (const [k, v] of Object.entries(payload.data)) {
@@ -215,7 +222,9 @@ class PushNotificationService {
     if (payload.body) notification.body = String(payload.body);
     if (payload.imageUrl) notification.imageUrl = String(payload.imageUrl);
 
-    const message = { tokens, data };
+    const message = { data };
+    if (tokens.length > 0) message.tokens = tokens;
+    if (fids.length > 0) message.fids = fids;
     if (Object.keys(notification).length > 0) {
       message.notification = notification;
     }
@@ -243,12 +252,13 @@ class PushNotificationService {
 
   /**
    * Low-level send to a list of raw FCM device-token strings.
+   * Entries also listed in `fids` are sent as Firebase Installation IDs.
    * Returns { successCount, failureCount, invalidTokens, skipped? }.
    * Invalid tokens are reported but NOT pruned here — the high-level
    * sendToUser/sendToUsers methods take care of pruning so direct callers
    * stay in control of cleanup.
    */
-  async sendToTokens(tokens, payload) {
+  async sendToTokens(tokens, payload, fids = []) {
     if (!this._configured) {
       this.logger.warn('PushNotificationService.sendToTokens called but service is not configured — skipping');
       return { successCount: 0, failureCount: 0, invalidTokens: [], skipped: true };
@@ -277,9 +287,14 @@ class PushNotificationService {
     const invalidTokens = [];
     const successfulTokens = [];
 
+    const fidSet = new Set(fids);
     for (let i = 0; i < uniqueTokens.length; i += MAX_TOKENS_PER_REQUEST) {
-      const chunk = uniqueTokens.slice(i, i + MAX_TOKENS_PER_REQUEST);
-      const message = this._buildMessage(chunk, payload);
+      const slice = uniqueTokens.slice(i, i + MAX_TOKENS_PER_REQUEST);
+      const legacy = slice.filter(t => !fidSet.has(t));
+      const chunkFids = slice.filter(t => fidSet.has(t));
+      // FCM reports responses for tokens first, then fids.
+      const chunk = [...legacy, ...chunkFids];
+      const message = this._buildMessage(legacy, payload, chunkFids);
 
       let result;
       try {
@@ -349,7 +364,7 @@ class PushNotificationService {
     this.logger.log(`[push] sendToUser(${userId}) → ${records.length} device(s)${kind ? `, kind=${kind}` : ''}`);
 
     const tokens = records.map(r => r.device_token).filter(Boolean);
-    const result = await this.sendToTokens(tokens, payload);
+    const result = await this.sendToTokens(tokens, payload, this._fidsOf(records));
     if (result.invalidTokens.length > 0) {
       const pruned = await this._pruneInvalidTokens(result.invalidTokens);
       result.prunedCount = pruned;
@@ -392,12 +407,16 @@ class PushNotificationService {
     const kind = (payload.data && payload.data.kind) || null;
     this.logger.log(`[push] sendToUsers → ${uniqueUserIds.length} user(s), ${tokens.length} token(s)${kind ? `, kind=${kind}` : ''}`);
 
-    const result = await this.sendToTokens(tokens, payload);
+    const result = await this.sendToTokens(tokens, payload, this._fidsOf(records));
     if (result.invalidTokens.length > 0) {
       const pruned = await this._pruneInvalidTokens(result.invalidTokens);
       result.prunedCount = pruned;
     }
     return result;
+  }
+
+  _fidsOf(records) {
+    return (records || []).filter(r => r.is_fid && r.device_token).map(r => r.device_token);
   }
 
   async _pruneInvalidTokens(tokens) {
