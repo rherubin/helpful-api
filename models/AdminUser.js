@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 
 class AdminUser {
@@ -54,7 +55,7 @@ class AdminUser {
   }
 
   generateUniqueId() {
-    return Date.now().toString(36) + Math.random().toString(36).substr(2);
+    return Date.now().toString(36) + crypto.randomBytes(8).toString('hex');
   }
 
   // Password validation function
