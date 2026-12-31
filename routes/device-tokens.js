@@ -10,12 +10,13 @@ function createDeviceTokenRoutes(deviceTokenModel, authService) {
 
   // POST /api/device-tokens
   // Register a push notification device token for the authenticated user.
-  // Body: { device_token: string, platform: 'ios' | 'android' | 'web' }
+  // Body: { device_token: string, platform: 'ios' | 'android' | 'web', is_fid?: boolean }
+  // is_fid is true when device_token is a Firebase Installation ID.
   // Returns 201 on first registration, 200 on re-registration (idempotent).
   router.post('/', authenticateToken, deviceTokenLimiter, async (req, res) => {
     try {
       const userId = req.user.id;
-      const { device_token: deviceToken, platform } = req.body;
+      const { device_token: deviceToken, platform, is_fid: isFid = false } = req.body;
 
       if (!deviceToken) {
         return res.status(400).json({ error: 'device_token is required' });
@@ -30,7 +31,11 @@ function createDeviceTokenRoutes(deviceTokenModel, authService) {
         return res.status(400).json({ error: `Invalid platform. Must be one of: ${VALID_PLATFORMS.join(', ')}` });
       }
 
-      const result = await deviceTokenModel.registerDeviceToken(userId, deviceToken, platform);
+      if (typeof isFid !== 'boolean') {
+        return res.status(400).json({ error: 'is_fid must be a boolean' });
+      }
+
+      const result = await deviceTokenModel.registerDeviceToken(userId, deviceToken, platform, isFid);
 
       res.status(result.isNew ? 201 : 200).json({
         message: result.isNew ? 'Device token registered successfully' : 'Device token updated successfully',

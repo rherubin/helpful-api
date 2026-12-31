@@ -667,7 +667,7 @@ Max **25** tokens per user. Raw FCM token never returned after register (only re
 
 | Method | Path | Notes |
 |--------|------|--------|
-| POST | `/api/device-tokens` | Body `device_token` (10–512 chars), `platform`: `ios`\|`android`\|`web`. **201** new / **200** upsert |
+| POST | `/api/device-tokens` | Body `device_token` (10–512 chars), `platform`: `ios`\|`android`\|`web`, optional `is_fid` boolean (true when `device_token` is a Firebase Installation ID). **201** new / **200** upsert |
 | GET | `/api/device-tokens` | List without token strings; includes `last_used_at` when present |
 | DELETE | `/api/device-tokens/:id` | Own tokens only |
 
@@ -1185,7 +1185,7 @@ Created/migrated on startup. Core tables:
 | `stripe_subscriptions` | Web Stripe subscriptions (plan, status, period ends) |
 | `org_codes` | Codes, address, prompt overrides, duration, expires |
 | `admin_users` | Admin accounts |
-| `device_tokens` | FCM tokens, platform, `last_used_at` |
+| `device_tokens` | FCM tokens or Firebase Installation IDs, platform, `is_fid`, `last_used_at` |
 | `prompt_sessions` / `prompt_session_preps` | Sit Sessions (`pairing_id` nullable for solo) |
 
 ### Users (representative)
@@ -1214,7 +1214,7 @@ Note: raw `CREATE TABLE` may still show an older default of `7` for `steps_requi
 
 ### Device tokens
 
-Includes `last_used_at` (activity + cleanup). UNIQUE `(user_id, device_token)`. Cap 25 per user. Registering a token deletes any other user's row for the same FCM string so a device is owned by at most one account.
+Includes `last_used_at` (activity + cleanup). UNIQUE `(user_id, device_token)`. Cap 25 per user. Registering a token deletes any other user's row for the same FCM string so a device is owned by at most one account. `is_fid` marks Firebase Installation IDs, which pushes target through FCM's `fids` field; other rows are legacy registration tokens sent through `tokens`.
 
 ### Prompt sessions (representative)
 
