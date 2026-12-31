@@ -317,7 +317,7 @@ function createPromptSessionRoutes(
           console.log(`[prompt_sessions] Auto-generation for ${promptSessionId} skipped — already running (explicit generate likely won the race).`);
           return;
         }
-        console.warn(`[prompt_sessions] Auto-generation failed for ${promptSessionId}:`, err.message);
+        console.warn('[prompt_sessions] Auto-generation failed for %s: %s', promptSessionId, err.message);
       });
   }
 

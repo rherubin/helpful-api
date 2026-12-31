@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const Stripe = require('stripe');
 const { isMockFlagEnabled } = require('../config/runtimeEnv');
 
@@ -57,7 +58,7 @@ function createMockStripe() {
   }
   // Include a process-unique prefix so restarts do not collide with leftover
   // users.unique_stripe_customer_id rows from earlier mock runs (cus_mock_1…).
-  const runId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const runId = `${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
   let customerSeq = 0;
   let sessionSeq = 0;
   let subSeq = 0;
