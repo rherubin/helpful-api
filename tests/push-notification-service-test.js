@@ -445,7 +445,12 @@ class PushNotificationServiceTestRunner {
     const withFids = (model) => {
       const original = model.getUserDeviceTokensWithStrings;
       model.getUserDeviceTokensWithStrings = async (userId) =>
-        (await original(userId)).map(r => ({ ...r, is_fid: r.device_token === fid ? 1 : 0 }));
+        (await original(userId)).map(r => ({
+          ...r,
+          is_fid: r.device_token === fid ? 1 : 0,
+          created_at: new Date('2026-12-20T12:00:00Z'),
+          last_used_at: new Date('2026-12-19T12:00:00Z')
+        }));
     };
 
     {
@@ -489,6 +494,131 @@ class PushNotificationServiceTestRunner {
         model.__removedTokens.length === 1 && model.__removedTokens[0] === fid,
         'Unregistered FID is pruned'
       );
+    }
+
+    // P3: sendToTokens([], payload, fids) sends FIDs instead of returning early
+    {
+      const { service, messaging } = this.buildService();
+      const result = await service.sendToTokens([], { title: 'Hi' }, [fid]);
+      const sent = messaging.__sentCalls[0];
+      this.assert(messaging.__sentCalls.length === 1, 'sendToTokens([], payload, [fid]) invokes FCM');
+      this.assert(sent && sent.fids && sent.fids[0] === fid && sent.tokens === undefined, 'sendToTokens([], payload, [fid]) sends only fids');
+      this.assert(result.successCount === 1, 'sendToTokens([], payload, [fid]) reports successCount === 1');
+    }
+
+    {
+      const { service, messaging } = this.buildService();
+      const result = await service.sendToTokens([legacy], { title: 'Hi' }, [fid]);
+      const sent = messaging.__sentCalls[0];
+      this.assert(
+        sent && sent.tokens?.[0] === legacy && sent.fids?.[0] === fid,
+        'sendToTokens([legacy], payload, [fid]) sends both legacy token and FID'
+      );
+      this.assert(result.successCount === 2, 'sendToTokens([legacy], payload, [fid]) reports successCount === 2');
+    }
+
+    // P1: prefer FIDs over legacy tokens per (user_id, platform) to avoid duplicate pushes after upgrade
+    {
+      const { service, messaging, model } = this.buildService({ 'user-1': [legacy, fid] });
+      withFids(model);
+      const result = await service.sendToUser('user-1', { title: 'Hi' });
+      const sent = messaging.__sentCalls[0];
+      this.assert(sent && sent.fids?.length === 1 && sent.fids[0] === fid, 'Same user+platform prefers FID over legacy');
+      this.assert(sent && sent.tokens === undefined, 'Same user+platform suppresses legacy token when FID exists');
+      this.assert(result.successCount === 1, 'Upgraded user receives 1 push, not 2');
+    }
+
+    // P1: different platforms on the same user keep legacy on the un-upgraded platform
+    {
+      const { service, messaging, model } = this.buildService();
+      model.getUserDeviceTokensWithStrings = async (userId) => [
+        { id: '1', user_id: userId, device_token: fid, platform: 'ios', is_fid: 1 },
+        { id: '2', user_id: userId, device_token: legacy, platform: 'android', is_fid: 0 }
+      ];
+      const result = await service.sendToUser('user-1', { title: 'Hi' });
+      const sent = messaging.__sentCalls[0];
+      this.assert(
+        sent && sent.fids?.[0] === fid && sent.tokens?.[0] === legacy,
+        'FID on ios does not suppress legacy token on android'
+      );
+      this.assert(result.successCount === 2, 'Both platforms receive push');
+    }
+
+    // P1: multiple upgraded devices on the same platform all receive pushes
+    {
+      const fid2 = 'cFidFidFidFidFidFidFi2';
+      const { service, messaging, model } = this.buildService();
+      model.getUserDeviceTokensWithStrings = async (userId) => [
+        { id: '1', user_id: userId, device_token: fid, platform: 'ios', is_fid: 1, created_at: new Date('2026-12-20T12:00:00Z') },
+        { id: '2', user_id: userId, device_token: fid2, platform: 'ios', is_fid: 1, created_at: new Date('2026-12-22T12:00:00Z') },
+        { id: '3', user_id: userId, device_token: legacy, platform: 'ios', is_fid: 0, last_used_at: new Date('2026-12-19T12:00:00Z') }
+      ];
+      const result = await service.sendToUser('user-1', { title: 'Hi' });
+      const sent = messaging.__sentCalls[0];
+      this.assert(
+        sent && sent.fids?.length === 2 && sent.tokens === undefined,
+        'Multiple FIDs on same platform all send while legacy is suppressed'
+      );
+      this.assert(result.successCount === 2, 'Both upgraded devices receive push');
+    }
+
+    // P1: sendToUsers applies per-(user_id, platform) preference independently per user
+    {
+      const legacy2 = 'legacy-token-bbbbbbbb';
+      const { service, messaging, model } = this.buildService();
+      model.getDeviceTokensForUsers = async () => [
+        { id: '1', user_id: 'user-1', device_token: fid, platform: 'ios', is_fid: 1, created_at: new Date('2026-12-20T12:00:00Z') },
+        { id: '2', user_id: 'user-1', device_token: legacy, platform: 'ios', is_fid: 0, last_used_at: new Date('2026-12-19T12:00:00Z') },
+        { id: '3', user_id: 'user-2', device_token: legacy2, platform: 'ios', is_fid: 0 }
+      ];
+      const result = await service.sendToUsers(['user-1', 'user-2'], { title: 'Hi' });
+      const sent = messaging.__sentCalls[0];
+      this.assert(
+        sent && sent.fids?.length === 1 && sent.fids[0] === fid && sent.tokens?.length === 1 && sent.tokens[0] === legacy2,
+        'sendToUsers suppresses user-1 legacy while still sending to user-2 legacy'
+      );
+      this.assert(result.successCount === 2, 'sendToUsers delivers 1 push per user');
+    }
+
+    // Mixed versions: retain legacy devices used after the earliest FID registration
+    {
+      const fid2 = 'cFidFidFidFidFidFidFi2';
+      const cases = [
+        { name: 'legacy registered after first FID is kept', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('2026-12-21T12:00:00Z'), keep: true },
+        { name: 'legacy after earliest but before later FID is kept', fidCreated: '2026-12-20T12:00:00Z', legacyUsed: '2026-12-21T12:00:00Z', keep: true },
+        { name: 'legacy last used before FID is suppressed', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: false },
+        { name: 'legacy last used at the same time as FID is suppressed', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('2026-12-20T12:00:00Z'), keep: false },
+        { name: 'missing legacy last_used_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: undefined, keep: true },
+        { name: 'null legacy last_used_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: null, keep: true },
+        { name: 'null FID created_at keeps legacy', fidCreated: null, legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true },
+        { name: 'missing FID created_at keeps legacy', fidCreated: undefined, legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true },
+        { name: 'invalid legacy last_used_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('invalid'), keep: true },
+        { name: 'invalid FID created_at keeps legacy', fidCreated: 'not-a-date', legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true },
+        { name: 'null second FID created_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), secondFidCreated: null, legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true }
+      ];
+      for (const method of ['sendToUser', 'sendToUsers']) {
+        for (const c of cases) {
+          const { service, messaging, model } = this.buildService();
+          const rows = [
+            { id: '1', user_id: 'user-1', device_token: legacy, platform: 'ios', is_fid: 0, created_at: new Date('2026-12-01T12:00:00Z'), last_used_at: c.legacyUsed },
+            { id: '2', user_id: 'user-1', device_token: fid2, platform: 'ios', is_fid: 1,
+              created_at: 'secondFidCreated' in c ? c.secondFidCreated : new Date('2026-12-22T12:00:00Z') },
+            { id: '3', user_id: 'user-1', device_token: fid, platform: 'ios', is_fid: 1, created_at: c.fidCreated }
+          ];
+          model.getUserDeviceTokensWithStrings = async () => rows;
+          model.getDeviceTokensForUsers = async () => rows;
+          const result = await service[method](method === 'sendToUser' ? 'user-1' : ['user-1'], { title: 'Hi' });
+          const sentFids = messaging.__sentCalls.flatMap(m => m.fids || []).sort();
+          const sentLegacy = messaging.__sentCalls.flatMap(m => m.tokens || []);
+          const expectedLegacy = c.keep ? [legacy] : [];
+          this.assert(
+            JSON.stringify(sentFids) === JSON.stringify([fid, fid2].sort()) &&
+            JSON.stringify(sentLegacy) === JSON.stringify(expectedLegacy) &&
+            result.successCount === 2 + expectedLegacy.length,
+            method + ': ' + c.name
+          );
+        }
+      }
     }
   }
 
