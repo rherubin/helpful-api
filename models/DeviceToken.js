@@ -178,7 +178,8 @@ class DeviceToken {
         VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NOW())
         ON DUPLICATE KEY UPDATE
           platform = VALUES(platform),
-          is_fid = VALUES(is_fid),
+          -- Preserve is_fid = 1 if an FID is re-registered without the flag
+          is_fid = GREATEST(is_fid, VALUES(is_fid)),
           last_used_at = NOW()
       `, [id, userId, deviceToken, platform, isFid ? 1 : 0]);
 

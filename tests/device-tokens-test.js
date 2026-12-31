@@ -1,5 +1,7 @@
+require('dotenv').config();
 const axios = require('axios');
 const { generateTestEmail } = require('./test-helpers');
+const { getPool, closePool } = require('../config/database');
 
 /**
  * Device Tokens Endpoint Test Suite
@@ -198,6 +200,10 @@ class DeviceTokenTestRunner {
       this.assert(created.data.device_token?.platform === 'android', 'FID registration reflects platform');
       this.assert(!created.data.device_token?.device_token, 'FID registration does not echo the raw token');
 
+      const pool = getPool();
+      const [createdRows] = await pool.execute('SELECT is_fid FROM device_tokens WHERE id = ?', [created.data.device_token?.id]);
+      this.assert(createdRows[0]?.is_fid === 1, 'FID registration persists is_fid = 1 in DB', `is_fid: ${createdRows[0]?.is_fid}`);
+
       const again = await axios.post(`${this.baseURL}/api/device-tokens`, {
         device_token: fid,
         platform: 'android',
@@ -208,8 +214,29 @@ class DeviceTokenTestRunner {
       });
       this.assert(again.status === 200, 'FID re-registration returns 200', `Status: ${again.status}`);
 
+      // Re-registering the same FID without is_fid must NOT reset is_fid to 0
+      const reregWithoutFlag = await this.registerToken(user, fid, 'android');
+      this.assert(reregWithoutFlag.status === 200, 'FID re-registration without is_fid returns 200', `Status: ${reregWithoutFlag.status}`);
+      const [preservedRows] = await pool.execute('SELECT is_fid FROM device_tokens WHERE id = ?', [created.data.device_token?.id]);
+      this.assert(preservedRows[0]?.is_fid === 1, 'Re-registering an FID without is_fid preserves is_fid = 1', `is_fid: ${preservedRows[0]?.is_fid}`);
+
       const omitted = await this.registerToken(user, `${fid}-legacy`, 'android');
       this.assert([200, 201].includes(omitted.status), 'Omitting is_fid still registers a legacy token', `Status: ${omitted.status}`);
+      const [legacyRows] = await pool.execute('SELECT is_fid FROM device_tokens WHERE id = ?', [omitted.data.device_token?.id]);
+      this.assert(legacyRows[0]?.is_fid === 0, 'Omitting is_fid persists is_fid = 0 in DB', `is_fid: ${legacyRows[0]?.is_fid}`);
+
+      // Upgrading an existing legacy token with is_fid: true sets is_fid = 1
+      const upgraded = await axios.post(`${this.baseURL}/api/device-tokens`, {
+        device_token: `${fid}-legacy`,
+        platform: 'android',
+        is_fid: true
+      }, {
+        headers: { Authorization: `Bearer ${user.token}` },
+        timeout: this.timeout
+      });
+      this.assert(upgraded.status === 200, 'Upgrading legacy token with is_fid: true returns 200', `Status: ${upgraded.status}`);
+      const [upgradedRows] = await pool.execute('SELECT is_fid FROM device_tokens WHERE id = ?', [omitted.data.device_token?.id]);
+      this.assert(upgradedRows[0]?.is_fid === 1, 'Upgrading legacy token persists is_fid = 1 in DB', `is_fid: ${upgradedRows[0]?.is_fid}`);
     } catch (err) {
       this.assert(false, 'FID registration tests', `Error: ${err.response?.data?.error || err.message}`);
     }
@@ -455,6 +482,7 @@ class DeviceTokenTestRunner {
       this.log('\n🧹 Test data will be cleaned up by: node tests/cleanup-test-data.js', 'info');
     }
 
+    await closePool();
     return this.testResults.failed === 0;
   }
 
