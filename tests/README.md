@@ -43,7 +43,7 @@ Orchestrator: `run-all-tests.js` (order roughly: security → load → auth → 
 | `subscription-test.js` | iOS/Android receipts, premium, GET status/receipts (Android payloads match the real app: `com.helpful.couples`, `expiration_date: null`) |
 | `google-play-receipt-verifier-test.js` | Google Play verification unit tests: service-account JWT/token caching, `subscriptionsv2.get` (mocked HTTP), accept/reject rules, linked tokens, renewal refresh job. No server/DB/credentials |
 | `user-org-code-test.js` | Org code + custom org premium on `PUT /users` |
-| `device-tokens-test.js` | Device token CRUD |
+| `device-tokens-test.js` | Device token CRUD, plus registration-timestamp migration and push selection in a temporary database (requires `CREATE`/`DROP` database privileges) |
 | `helpful-prompt-service-test.js` | Helpful track unit tests (mocked fetch) |
 | `hopeful-prompt-service-test.js` | Hopeful track + custom org prompts (mocked fetch) |
 | `program-org-context-test.js` | Helpful/Hopeful routing by org context |

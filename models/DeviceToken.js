@@ -26,6 +26,7 @@ class DeviceToken {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         last_used_at DATETIME NULL,
+        last_registered_at DATETIME NULL,
         UNIQUE KEY unique_user_device (user_id, device_token),
         INDEX idx_user_id (user_id),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -110,6 +111,40 @@ class DeviceToken {
         } catch (fidErr) {
           console.warn('Migration warning for device_tokens is_fid column:', fidErr.message);
         }
+
+        // Migration: add last_registered_at, which only device registration writes.
+        try {
+          const lastRegisteredCol = await this.queryOne(`
+            SELECT COLUMN_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'device_tokens'
+              AND COLUMN_NAME = 'last_registered_at'
+          `);
+
+          if (!lastRegisteredCol) {
+            try {
+              await this.query('ALTER TABLE device_tokens ADD COLUMN last_registered_at DATETIME NULL AFTER last_used_at');
+              console.log('Migrated device_tokens table: added last_registered_at column');
+            } catch (alterErr) {
+              // Another instance starting at the same time already added it.
+              if (alterErr.code !== 'ER_DUP_FIELDNAME') throw alterErr;
+            }
+          }
+
+          // Before prod push is enabled, last_used_at still holds the last registration.
+          // Retry on every startup so an interrupted backfill, or a row written by an
+          // older instance during deployment, is filled in. Never overwrite existing values.
+          await this.query(`
+            UPDATE device_tokens
+            SET last_registered_at = last_used_at,
+                updated_at = updated_at
+            WHERE last_registered_at IS NULL
+              AND last_used_at IS NOT NULL
+          `);
+        } catch (lrErr) {
+          console.warn('Migration warning for device_tokens last_registered_at column:', lrErr.message);
+        }
       } catch (migrationErr) {
         console.warn('Migration warning for device_tokens platform column:', migrationErr.message);
       }
@@ -173,14 +208,16 @@ class DeviceToken {
 
       // Single atomic upsert — no race between check and write.
       // last_used_at is set on registration (device is actively being used) and on push success.
+      // last_registered_at is set only here, so push selection can ignore send-time refreshes.
       await this.query(`
-        INSERT INTO device_tokens (id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at)
-        VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NOW())
+        INSERT INTO device_tokens (id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at, last_registered_at)
+        VALUES (?, ?, ?, ?, ?, NOW(), NOW(), NOW(), NOW())
         ON DUPLICATE KEY UPDATE
           platform = VALUES(platform),
           -- Preserve is_fid = 1 if an FID is re-registered without the flag
           is_fid = GREATEST(is_fid, VALUES(is_fid)),
-          last_used_at = NOW()
+          last_used_at = NOW(),
+          last_registered_at = NOW()
       `, [id, userId, deviceToken, platform, isFid ? 1 : 0]);
 
       return { id, isNew: !existing };
@@ -219,7 +256,7 @@ class DeviceToken {
   async getUserDeviceTokensWithStrings(userId) {
     try {
       return await this.query(
-        `SELECT id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at
+        `SELECT id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at, last_registered_at
          FROM device_tokens
          WHERE user_id = ?
          ORDER BY updated_at DESC, created_at DESC`,
@@ -243,7 +280,7 @@ class DeviceToken {
     const placeholders = unique.map(() => '?').join(',');
     try {
       return await this.query(
-        `SELECT id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at
+        `SELECT id, user_id, device_token, platform, is_fid, created_at, updated_at, last_used_at, last_registered_at
          FROM device_tokens
          WHERE user_id IN (${placeholders})
          ORDER BY updated_at DESC, created_at DESC`,

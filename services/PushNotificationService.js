@@ -439,14 +439,25 @@ class PushNotificationService {
   /**
    * Prefer Firebase Installation IDs over legacy FCM registration tokens
    * within each (user_id, platform) group to prevent duplicate pushes after
-   * a device upgrades without destructively deleting legacy rows. Keep legacy
-   * rows used after the first FID was created, which can indicate another
-   * device on the same platform still running the old app.
+   * a device upgrades without destructively deleting legacy rows.
    *
-   * Caveat: last_used_at is also refreshed after a successful send
-   * (DeviceToken.markDeviceTokensUsed), so once prod push is live, a leftover
-   * legacy row can look recent and duplicates can come back. Revisit this
-   * before enabling Firebase credentials in prod.
+   * Use last_registered_at, not last_used_at: successful sends refresh
+   * last_used_at for retention, which must not bring a leftover row back.
+   * Compare with the latest FID so a device that upgrades after another
+   * device on the same platform also stops receiving its legacy duplicates.
+   * Re-registering an existing FID keeps its created_at and does not change
+   * the cutoff.
+   *
+   * Trade-off: the server cannot tell a leftover legacy row from another
+   * device still on the old app. Every legacy row last registered before the
+   * newest FID is suppressed until that device registers again. Older mobile
+   * apps register only on sign-in or when the token changes; weekly re-sync
+   * was added together with FID support. Such a device can therefore miss
+   * pushes indefinitely. Ambiguous cases keep the legacy row: equal
+   * timestamps (DATETIME has one-second precision) and missing or invalid
+   * dates, because a missed push is worse than a duplicate. The exact fix is
+   * for the upgraded app to report its previous legacy token so that specific
+   * row can be removed.
    */
   _selectTargets(records) {
     if (!Array.isArray(records) || records.length === 0) return [];
@@ -466,13 +477,13 @@ class PushNotificationService {
       }
       selected.push(...fidRows);
       const fidCreated = fidRows.map(r => parseDeviceTimestamp(r.created_at));
-      const earliestFid = fidCreated.some(t => t === null) ? null : Math.min(...fidCreated);
+      const latestFid = fidCreated.some(t => t === null) ? null : Math.max(...fidCreated);
       for (const r of group) {
         if (Boolean(r.is_fid)) continue;
-        const lastUsed = parseDeviceTimestamp(r.last_used_at);
+        const lastRegistered = parseDeviceTimestamp(r.last_registered_at);
         // A missed push is worse than a duplicate: keep the legacy row when
-        // either timestamp is missing or invalid.
-        if (earliestFid === null || lastUsed === null || lastUsed > earliestFid) {
+        // either timestamp is missing or invalid, or when they are equal.
+        if (latestFid === null || lastRegistered === null || lastRegistered >= latestFid) {
           selected.push(r);
         }
       }
