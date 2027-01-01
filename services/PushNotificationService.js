@@ -74,6 +74,18 @@ const MAX_TOKENS_PER_REQUEST = 500;
 
 const { isMockFlagEnabled } = require('../config/runtimeEnv');
 
+function parseDeviceTimestamp(value) {
+  let time = NaN;
+  if (value instanceof Date) {
+    time = value.getTime();
+  } else if (typeof value === 'string' && value.trim() !== '') {
+    time = Date.parse(value);
+  } else if (typeof value === 'number') {
+    time = value;
+  }
+  return Number.isFinite(time) ? time : null;
+}
+
 class PushNotificationService {
   /**
    * @param {Object} options
@@ -264,7 +276,9 @@ class PushNotificationService {
       return { successCount: 0, failureCount: 0, invalidTokens: [], skipped: true };
     }
 
-    if (!Array.isArray(tokens) || tokens.length === 0) {
+    const rawTokens = Array.isArray(tokens) ? tokens : [];
+    const rawFids = Array.isArray(fids) ? fids : [];
+    if (rawTokens.length === 0 && rawFids.length === 0) {
       return { successCount: 0, failureCount: 0, invalidTokens: [] };
     }
     if (!payload || typeof payload !== 'object') {
@@ -274,7 +288,8 @@ class PushNotificationService {
       throw new Error('payload must include at least one of: title, body, data');
     }
 
-    const uniqueTokens = [...new Set(tokens.filter(t => typeof t === 'string' && t.length > 0))];
+    const validFids = rawFids.filter(t => typeof t === 'string' && t.length > 0);
+    const uniqueTokens = [...new Set([...rawTokens, ...validFids].filter(t => typeof t === 'string' && t.length > 0))];
     if (uniqueTokens.length === 0) {
       return { successCount: 0, failureCount: 0, invalidTokens: [] };
     }
@@ -287,7 +302,7 @@ class PushNotificationService {
     const invalidTokens = [];
     const successfulTokens = [];
 
-    const fidSet = new Set(fids);
+    const fidSet = new Set(validFids);
     for (let i = 0; i < uniqueTokens.length; i += MAX_TOKENS_PER_REQUEST) {
       const slice = uniqueTokens.slice(i, i + MAX_TOKENS_PER_REQUEST);
       const legacy = slice.filter(t => !fidSet.has(t));
@@ -360,11 +375,16 @@ class PushNotificationService {
       return { successCount: 0, failureCount: 0, invalidTokens: [] };
     }
 
-    const kind = (payload.data && payload.data.kind) || null;
-    this.logger.log(`[push] sendToUser(${userId}) → ${records.length} device(s)${kind ? `, kind=${kind}` : ''}`);
+    const targetRecords = this._selectTargets(records);
+    const tokens = targetRecords.map(r => r.device_token).filter(Boolean);
+    if (tokens.length === 0) {
+      return { successCount: 0, failureCount: 0, invalidTokens: [] };
+    }
 
-    const tokens = records.map(r => r.device_token).filter(Boolean);
-    const result = await this.sendToTokens(tokens, payload, this._fidsOf(records));
+    const kind = (payload.data && payload.data.kind) || null;
+    this.logger.log(`[push] sendToUser(${userId}) → ${targetRecords.length} device(s)${kind ? `, kind=${kind}` : ''}`);
+
+    const result = await this.sendToTokens(tokens, payload, this._fidsOf(targetRecords));
     if (result.invalidTokens.length > 0) {
       const pruned = await this._pruneInvalidTokens(result.invalidTokens);
       result.prunedCount = pruned;
@@ -399,7 +419,8 @@ class PushNotificationService {
       }
     }
 
-    const tokens = (records || []).map(r => r.device_token).filter(Boolean);
+    const targetRecords = this._selectTargets(records);
+    const tokens = targetRecords.map(r => r.device_token).filter(Boolean);
     if (tokens.length === 0) {
       return { successCount: 0, failureCount: 0, invalidTokens: [] };
     }
@@ -407,12 +428,67 @@ class PushNotificationService {
     const kind = (payload.data && payload.data.kind) || null;
     this.logger.log(`[push] sendToUsers → ${uniqueUserIds.length} user(s), ${tokens.length} token(s)${kind ? `, kind=${kind}` : ''}`);
 
-    const result = await this.sendToTokens(tokens, payload, this._fidsOf(records));
+    const result = await this.sendToTokens(tokens, payload, this._fidsOf(targetRecords));
     if (result.invalidTokens.length > 0) {
       const pruned = await this._pruneInvalidTokens(result.invalidTokens);
       result.prunedCount = pruned;
     }
     return result;
+  }
+
+  /**
+   * Prefer Firebase Installation IDs over legacy FCM registration tokens
+   * within each (user_id, platform) group to prevent duplicate pushes after
+   * a device upgrades without destructively deleting legacy rows.
+   *
+   * Use last_registered_at, not last_used_at: successful sends refresh
+   * last_used_at for retention, which must not bring a leftover row back.
+   * Compare with the latest FID so a device that upgrades after another
+   * device on the same platform also stops receiving its legacy duplicates.
+   * Re-registering an existing FID keeps its created_at and does not change
+   * the cutoff.
+   *
+   * Trade-off: the server cannot tell a leftover legacy row from another
+   * device still on the old app. Every legacy row last registered before the
+   * newest FID is suppressed until that device registers again. Older mobile
+   * apps register only on sign-in or when the token changes; weekly re-sync
+   * was added together with FID support. Such a device can therefore miss
+   * pushes indefinitely. Ambiguous cases keep the legacy row: equal
+   * timestamps (DATETIME has one-second precision) and missing or invalid
+   * dates, because a missed push is worse than a duplicate. The exact fix is
+   * for the upgraded app to report its previous legacy token so that specific
+   * row can be removed.
+   */
+  _selectTargets(records) {
+    if (!Array.isArray(records) || records.length === 0) return [];
+    const groups = new Map();
+    for (const r of records) {
+      if (!r || !r.device_token) continue;
+      const key = `${r.user_id || ''}::${r.platform || ''}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    const selected = [];
+    for (const group of groups.values()) {
+      const fidRows = group.filter(r => Boolean(r.is_fid));
+      if (fidRows.length === 0) {
+        selected.push(...group);
+        continue;
+      }
+      selected.push(...fidRows);
+      const fidCreated = fidRows.map(r => parseDeviceTimestamp(r.created_at));
+      const latestFid = fidCreated.some(t => t === null) ? null : Math.max(...fidCreated);
+      for (const r of group) {
+        if (Boolean(r.is_fid)) continue;
+        const lastRegistered = parseDeviceTimestamp(r.last_registered_at);
+        // A missed push is worse than a duplicate: keep the legacy row when
+        // either timestamp is missing or invalid, or when they are equal.
+        if (latestFid === null || lastRegistered === null || lastRegistered >= latestFid) {
+          selected.push(r);
+        }
+      }
+    }
+    return selected;
   }
 
   _fidsOf(records) {

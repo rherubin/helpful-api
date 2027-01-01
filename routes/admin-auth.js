@@ -1,3 +1,8 @@
+const EMAIL_REGEX = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+function isValidEmail(email) {
+  return typeof email === 'string' && email.length <= 254 && EMAIL_REGEX.test(email);
+}
+
 const express = require('express');
 const { createAuthenticateToken } = require('../middleware/auth');
 const { isMockFlagEnabled, isProductionEnv } = require('../config/runtimeEnv');
@@ -125,8 +130,7 @@ function createAdminAuthRoutes(adminAuthService, adminUserModel) {
       }
 
       // Email validation
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(email)) {
+      if (!isValidEmail(email)) {
         return res.status(400).json({
           error: 'Invalid email format'
         });
@@ -186,8 +190,7 @@ function createAdminAuthRoutes(adminAuthService, adminUserModel) {
 
       // Validate email format if provided
       if (email) {
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailRegex.test(email)) {
+        if (!isValidEmail(email)) {
           return res.status(400).json({
             error: 'Invalid email format'
           });

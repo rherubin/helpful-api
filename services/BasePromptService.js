@@ -79,8 +79,7 @@ class BasePromptService {
       return;
     }
 
-    const maskedKey = `***${this.apiKey.slice(-4)}`;
-    console.log(`LLM configured: service=${this.constructor.name}, provider=openai, model=${this.model}, key=${maskedKey}`);
+    console.log(`LLM configured: service=${this.constructor.name}, provider=openai, model=${this.model}`);
   }
 
   async callLLM(systemPrompt, userPrompt, options = {}) {
