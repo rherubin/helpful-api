@@ -2,6 +2,7 @@ require('dotenv').config();
 const axios = require('axios');
 const { generateTestEmail } = require('./test-helpers');
 const { getPool, closePool } = require('../config/database');
+const { runRegistrationTimestampTests } = require('./device-token-registration-tests');
 
 /**
  * Device Tokens Endpoint Test Suite
@@ -471,6 +472,17 @@ class DeviceTokenTestRunner {
     await this.runValidationTests(userA);
     const recordId = await this.runRegistrationTests(userA);
     await this.runFidRegistrationTests(userA);
+    await runRegistrationTimestampTests(this, getPool());
+
+    // The HTTP registration endpoint must also persist last_registered_at.
+    try {
+      const [timestampRows] = await getPool().execute(
+        'SELECT last_registered_at FROM device_tokens WHERE id = ?', [recordId]);
+      this.assert(timestampRows[0]?.last_registered_at instanceof Date,
+        'HTTP device registration persists last_registered_at');
+    } catch (err) {
+      this.assert(false, 'HTTP device registration persists last_registered_at', err.message);
+    }
     await this.runListTests(userA);
     await this.runDeletionTests(userA, recordId);
     await this.runIsolationTests(userA, userB);

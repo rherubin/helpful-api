@@ -449,7 +449,8 @@ class PushNotificationServiceTestRunner {
           ...r,
           is_fid: r.device_token === fid ? 1 : 0,
           created_at: new Date('2026-12-20T12:00:00Z'),
-          last_used_at: new Date('2026-12-19T12:00:00Z')
+          last_used_at: new Date('2026-12-19T12:00:00Z'),
+          last_registered_at: new Date('2026-12-19T12:00:00Z')
         }));
     };
 
@@ -551,7 +552,7 @@ class PushNotificationServiceTestRunner {
       model.getUserDeviceTokensWithStrings = async (userId) => [
         { id: '1', user_id: userId, device_token: fid, platform: 'ios', is_fid: 1, created_at: new Date('2026-12-20T12:00:00Z') },
         { id: '2', user_id: userId, device_token: fid2, platform: 'ios', is_fid: 1, created_at: new Date('2026-12-22T12:00:00Z') },
-        { id: '3', user_id: userId, device_token: legacy, platform: 'ios', is_fid: 0, last_used_at: new Date('2026-12-19T12:00:00Z') }
+        { id: '3', user_id: userId, device_token: legacy, platform: 'ios', is_fid: 0, last_used_at: new Date('2026-12-19T12:00:00Z'), last_registered_at: new Date('2026-12-19T12:00:00Z') }
       ];
       const result = await service.sendToUser('user-1', { title: 'Hi' });
       const sent = messaging.__sentCalls[0];
@@ -568,7 +569,7 @@ class PushNotificationServiceTestRunner {
       const { service, messaging, model } = this.buildService();
       model.getDeviceTokensForUsers = async () => [
         { id: '1', user_id: 'user-1', device_token: fid, platform: 'ios', is_fid: 1, created_at: new Date('2026-12-20T12:00:00Z') },
-        { id: '2', user_id: 'user-1', device_token: legacy, platform: 'ios', is_fid: 0, last_used_at: new Date('2026-12-19T12:00:00Z') },
+        { id: '2', user_id: 'user-1', device_token: legacy, platform: 'ios', is_fid: 0, last_used_at: new Date('2026-12-19T12:00:00Z'), last_registered_at: new Date('2026-12-19T12:00:00Z') },
         { id: '3', user_id: 'user-2', device_token: legacy2, platform: 'ios', is_fid: 0 }
       ];
       const result = await service.sendToUsers(['user-1', 'user-2'], { title: 'Hi' });
@@ -580,29 +581,38 @@ class PushNotificationServiceTestRunner {
       this.assert(result.successCount === 2, 'sendToUsers delivers 1 push per user');
     }
 
-    // Mixed versions: retain legacy devices used after the earliest FID registration
+    // Mixed versions: retain legacy devices registered at or after the latest FID was created
     {
       const fid2 = 'cFidFidFidFidFidFidFi2';
+      const d = (day) => new Date(`2026-12-${day}T12:00:00Z`);
       const cases = [
-        { name: 'legacy registered after first FID is kept', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('2026-12-21T12:00:00Z'), keep: true },
-        { name: 'legacy after earliest but before later FID is kept', fidCreated: '2026-12-20T12:00:00Z', legacyUsed: '2026-12-21T12:00:00Z', keep: true },
-        { name: 'legacy last used before FID is suppressed', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: false },
-        { name: 'legacy last used at the same time as FID is suppressed', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('2026-12-20T12:00:00Z'), keep: false },
-        { name: 'missing legacy last_used_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: undefined, keep: true },
-        { name: 'null legacy last_used_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: null, keep: true },
-        { name: 'null FID created_at keeps legacy', fidCreated: null, legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true },
-        { name: 'missing FID created_at keeps legacy', fidCreated: undefined, legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true },
-        { name: 'invalid legacy last_used_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), legacyUsed: new Date('invalid'), keep: true },
-        { name: 'invalid FID created_at keeps legacy', fidCreated: 'not-a-date', legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true },
-        { name: 'null second FID created_at keeps legacy', fidCreated: new Date('2026-12-20T12:00:00Z'), secondFidCreated: null, legacyUsed: new Date('2026-12-19T12:00:00Z'), keep: true }
+        { name: 'second old-app device kept after re-registering', fidCreated: d(20), legacyRegistered: d(21), keep: true },
+        { name: 'second device registered after latest FID is kept', fidCreated: '2026-12-20T12:00:00Z', secondFidCreated: '2026-12-22T12:00:00Z', legacyRegistered: '2026-12-23T12:00:00Z', keep: true },
+        { name: 'second device upgraded later suppresses its leftover legacy token', fidCreated: '2026-12-20T12:00:00Z', secondFidCreated: '2026-12-22T12:00:00Z', legacyRegistered: '2026-12-21T12:00:00Z', keep: false },
+        { name: 'legacy registered before FID is suppressed', fidCreated: d(20), legacyRegistered: d(19), keep: false },
+        { name: 'legacy refreshed by a send stays suppressed', fidCreated: d(20), legacyRegistered: d(19), legacyUsed: d(23), keep: false },
+        { name: 'legacy registered in the same second as FID is kept', fidCreated: d(20), legacyRegistered: d(20), keep: true },
+        { name: 'legacy registered in the same second as latest FID is kept', fidCreated: d(20), secondFidCreated: d(22), legacyRegistered: d(22), keep: true },
+        { name: 'legacy registered one second before FID is suppressed', fidCreated: d(20), legacyRegistered: new Date('2026-12-20T11:59:59Z'), keep: false },
+        { name: 'missing legacy last_registered_at keeps legacy', fidCreated: d(20), legacyRegistered: undefined, keep: true },
+        { name: 'null legacy last_registered_at keeps legacy', fidCreated: d(20), legacyRegistered: null, keep: true },
+        { name: 'null FID created_at keeps legacy', fidCreated: null, legacyRegistered: d(19), keep: true },
+        { name: 'missing FID created_at keeps legacy', fidCreated: undefined, legacyRegistered: d(19), keep: true },
+        { name: 'invalid legacy last_registered_at keeps legacy', fidCreated: d(20), legacyRegistered: new Date('invalid'), keep: true },
+        { name: 'invalid legacy last_registered_at string keeps legacy', fidCreated: d(20), legacyRegistered: 'not-a-date', keep: true },
+        { name: 'invalid FID created_at keeps legacy', fidCreated: 'not-a-date', legacyRegistered: d(19), keep: true },
+        { name: 'null second FID created_at keeps legacy', fidCreated: d(20), secondFidCreated: null, legacyRegistered: d(19), keep: true },
+        { name: 'invalid second FID created_at keeps legacy', fidCreated: d(20), secondFidCreated: 'not-a-date', legacyRegistered: d(19), keep: true }
       ];
+
       for (const method of ['sendToUser', 'sendToUsers']) {
         for (const c of cases) {
           const { service, messaging, model } = this.buildService();
           const rows = [
-            { id: '1', user_id: 'user-1', device_token: legacy, platform: 'ios', is_fid: 0, created_at: new Date('2026-12-01T12:00:00Z'), last_used_at: c.legacyUsed },
+            { id: '1', user_id: 'user-1', device_token: legacy, platform: 'ios', is_fid: 0, created_at: new Date('2026-12-01T12:00:00Z'),
+              last_used_at: 'legacyUsed' in c ? c.legacyUsed : c.legacyRegistered, last_registered_at: c.legacyRegistered },
             { id: '2', user_id: 'user-1', device_token: fid2, platform: 'ios', is_fid: 1,
-              created_at: 'secondFidCreated' in c ? c.secondFidCreated : new Date('2026-12-22T12:00:00Z') },
+              created_at: 'secondFidCreated' in c ? c.secondFidCreated : new Date('2026-12-10T12:00:00Z') },
             { id: '3', user_id: 'user-1', device_token: fid, platform: 'ios', is_fid: 1, created_at: c.fidCreated }
           ];
           model.getUserDeviceTokensWithStrings = async () => rows;

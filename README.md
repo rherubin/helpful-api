@@ -667,7 +667,7 @@ Max **25** tokens per user. Raw FCM token never returned after register (only re
 
 | Method | Path | Notes |
 |--------|------|--------|
-| POST | `/api/device-tokens` | Body `device_token` (10–512 chars), `platform`: `ios`\|`android`\|`web`, optional `is_fid` boolean (true when `device_token` is a Firebase Installation ID). **201** new / **200** upsert |
+| POST | `/api/device-tokens` | Body `device_token` (10–512 chars), `platform`: `ios`\|`android`\|`web`, optional `is_fid` boolean (true when `device_token` is a Firebase Installation ID). Sets `last_registered_at` and `last_used_at`. **201** new / **200** upsert |
 | GET | `/api/device-tokens` | List without token strings; includes `last_used_at` when present |
 | DELETE | `/api/device-tokens/:id` | Own tokens only |
 
@@ -1185,7 +1185,7 @@ Created/migrated on startup. Core tables:
 | `stripe_subscriptions` | Web Stripe subscriptions (plan, status, period ends) |
 | `org_codes` | Codes, address, prompt overrides, duration, expires |
 | `admin_users` | Admin accounts |
-| `device_tokens` | FCM tokens or Firebase Installation IDs, platform, `is_fid`, `last_used_at` |
+| `device_tokens` | FCM tokens or Firebase Installation IDs, platform, `is_fid`, `last_used_at`, `last_registered_at` |
 | `prompt_sessions` / `prompt_session_preps` | Sit Sessions (`pairing_id` nullable for solo) |
 
 ### Users (representative)
@@ -1215,6 +1215,10 @@ Note: raw `CREATE TABLE` may still show an older default of `7` for `steps_requi
 ### Device tokens
 
 Includes `last_used_at` (activity + cleanup). UNIQUE `(user_id, device_token)`. Cap 25 per user. Registering a token deletes any other user's row for the same FCM string so a device is owned by at most one account. `is_fid` marks Firebase Installation IDs, which pushes target through FCM's `fids` field; other rows are legacy registration tokens sent through `tokens`.
+
+`last_registered_at` is written only when a device registers or re-registers. Successful sends update `last_used_at` only, which remains the basis for 180-day cleanup. On startup, the API adds `last_registered_at` to existing tables and backfills null values from `last_used_at`.
+
+When a user has both FIDs and legacy tokens on the same platform, pushes go to every FID and to legacy tokens whose `last_registered_at` is at or after the newest FID's `created_at`. Legacy tokens are also kept if any of those dates is missing or invalid. Other legacy tokens are suppressed, including leftover tokens from upgraded devices. A different device still running an older app is also suppressed until it registers again (on sign-in or a token change for older mobile versions); older mobile versions do not re-register weekly.
 
 ### Prompt sessions (representative)
 
